@@ -68,11 +68,80 @@ Where:
 |-----------------|--------------------------|------------------------------------------|
 | `no_com`        | No Commitment            | Baseline without commitment              |
 | `poly`          | Artemis (Horner)         | Polynomial evaluation using Horner's method |
+| `poly_merged`   | Artemis (Horner, merged) | Horner over the weights where no_com already keeps them (row-major in the general advice columns): one extra column (the accumulator) instead of `poly_cols`+1. KZG/IPA. Design: `poly_merged-small.yml` |
 | `pedersen`      | Artemis (Inner Product)  | Inner product based approach             |
 | `cp_link`       | Lunar                    | CP-Link construction                     |
 | `cp_link+`      | Apollo                   | Enhanced CP-Link construction            |
 | `cp_link_fast`  | Lunar (Multi-column)     | Fast CP-Link with multi-column optimization |
 | `poseidon`      | Poseidon                 | Poseidon hash-based commitment           |
+| `cp_link_lego`  | LegoSNARK                | LegoSNARK CP_link (Kiltz-Wee QA-NIZK) linking a Pedersen weight commitment to the KZG advice commitments; KZG only, same circuit as Apollo. Designs: `lego-{small,med,large}.yml` |
+
+## Measurement Conventions (time_circuit)
+
+What `results/output.csv` contains, per scheme (branch `benchmark-audit-fixes`, Oct 2026 audit):
+
+- **Prover time** = halo2 `create_proof` + the scheme's own CP-SNARK proving work. The commitment to the
+  weights (the CP-SNARK's input, "commit" phase) is timed and printed but **not counted** for any scheme:
+  Artemis (`poly`, `pedersen`), LegoSNARK (`cp_link_lego`), Apollo and Lunar alike. Lunar (`cp_link`,
+  `cp_link_fast`) counts both CP_link₁ (per column) and CP_link₂. Setup/CRS generation is never counted.
+- **Verifier time** = halo2 `verify_proof` + the scheme's own checks, 5 back-to-back in-process repetitions
+  (warm cache). All checks are real: the Artemis openings are part of halo2's batched multi-open (see below)
+  and a standalone weight opening, when needed, goes through `SingleStrategy` (pairing check / final IPA
+  MSM); Lunar/Apollo use one batched 2-pairing multi-Miller loop per column; LegoSNARK ℓ+2 pairings.
+- **Proof size** = halo2 transcript bytes + the scheme's extra proof elements with points counted *compressed*
+  (32 B, like the transcript). Statement elements (weight commitment, advice commitments already in the
+  transcript) are not counted.
+- The `/usr/bin/time` wall time and `max_rss` additionally include the (incremental) `cargo build`, SRS
+  generation on first use, keygen and a `MockProver::run` used to populate the public values.
+- Lunar/Apollo CP_link₁ divisions (27 Oct 2026): `cplink1_lite` divides by a `VanishingDivisor`
+  (`src/utils/helpers.rs`), which exploits that every divisor Z vanishes on a subset of the circuit domain H and so
+  divides X^n − 1: the remainder comes from one cyclic convolution with w = (X^n − 1)/Z and the quotients from
+  exact divisions on the coset ζH (six size-n FFTs per division with remainder, two per exact division; 1/Z, 1/w
+  on the coset and w on H are precomputed at setup, not timed). The column layout (prefix blocks θ_j·V of H) is
+  unchanged. The generic Newton division `poly_divmod` (cost ≈ (n / deg Z) size-2n FFT multiplications, which
+  made Lunar 4–10× slower than no_com) is kept for `setup` and `src/bin/cp_link.rs`. Local Mac prover times
+  old → new: Lunar mnist 29.4 → 4.9 s, resnet18 267 → 94 s, dlrm 119 → 57 s; Apollo mnist 5.7 → 4.0 s,
+  resnet18 72 → 70 s, dlrm 33 → 31 s. The remaining Lunar overhead is MSM-bound (per column, commitments to
+  q_i and q of degree ≈ n, plus CP_link₂'s ℓ commitments and two SHPLONK proofs); verifier/proof size unchanged.
+  `cargo test --release --lib vanishing_divisor` checks the new division against `poly_divmod`.
+- halo2 fork speedups (27 Oct 2026, `halo2/halo2_proofs`): (1) `best_multiexp` is a port of halo2curves 0.10's
+  batched-affine Booth-window Pippenger (`multiexp_batch_affine` in `arithmetic.rs`; windows x point chunks are
+  parallelised, bases are no longer cloned; the old chunked Pippenger remains as `multiexp_chunked` for small inputs
+  and tests). (2) The FFT dispatcher (`fft.rs`, `FFT=` env) now defaults to the `recursive` radix-2/4 implementation
+  with precomputed stage twiddles instead of `parallel` (2x faster at 2^19); `fft_into` is an out-of-place variant used
+  by `coeff_to_extended_part`, which takes `&Polynomial` and no longer clones. (3) The lookup permutation sorts by a
+  precomputed canonical key with rayon (`Ord` on the field reduces out of Montgomery form per comparison). (4) On
+  x86_64 the halo2curves `asm` feature is enabled (top-level `Cargo.toml`, target-specific). Local Mac, 2^19: MSM
+  249 -> 146 ms (random scalars), FFT 29 -> 14 ms; dlrm no_com prover 27.3 -> 17.7 s, resnet18 68.6 -> 52 s, mnist
+  3.5 -> 2.1 s; all schemes benefit alike (Lunar dlrm 56.6 -> 35.5 s, Apollo 30.9 -> 18.9 s). Tests:
+  `cargo test --release --lib multiexp_tests`, `fft_tests`, `vanishing_divisor`; benches `benchmark_kzg_msm`,
+  `benchmark_kzg_fft` (`MSM_MIN_K/MSM_MAX_K`, `FFT_MIN_K/FFT_MAX_K`). Remaining prover profile (dlrm, local): lookup
+  argument ~45% (13 lookups x 3 commitments + coset FFTs), MSMs ~30%; mv-lookup would be the next structural step.
+- Artemis circuit (`poly`/`pedersen`): the Horner / inner-product region (`src/gadgets/poly_5.rs`,
+  `poly_2.rs`) is assigned in every synthesize pass so its selectors exist at keygen (before Oct 2026 the
+  chip only ran when β was known, i.e. never at keygen, and the gate was vacuous). Weights are laid out
+  row-major in the `poly_ell` columns, the accumulator runs bottom-up with `acc_R = 0` anchored to the zero
+  constant, and `acc_0 = p(β)` is the cell opened by the KZG/IPA proof (row 0). `MOCK_VERIFY=1` makes
+  `time_circuit` run `MockProver::verify` on the circuit (cross-region "cell not assigned" reports for the
+  Artemis gate, which reads the weight columns in place, are filtered).
+- `poly_merged` (27 Oct 2026): the tensors are assigned row-major in the general advice columns and the Horner
+  accumulator in the same region (`assign_tensors_merged`), which is the first region of those columns and so starts
+  at row 0; `poly_ell = num_cols`, the accumulator is advice column `num_cols`, and the anchor `acc_R = 0` is a
+  second selector of the Horner gate (the zero constant is not available yet). `POLY_TAMPER=1` perturbs `acc_0`
+  (MockProver must then report the Horner gate, the verifier must reject).
+- Artemis openings are folded into halo2's multi-open argument (SHPLONK / IPA multiopen) as extra queries
+  (`ExtraProverQuery` / `ExtraVerifierQuery`, new last arguments of the fork's `create_proof` / `verify_proof`):
+  the accumulator cell at ω⁰ always, and the weight polynomial p at the phase-2 challenge β whenever p fits the
+  circuit params (`k_weights ≤ k`; otherwise p is opened standalone with the larger params, as on gpt2). The
+  prover writes the two evaluations to the transcript after the advice evals; the verifier reads them back and
+  asserts they are equal (the CP-link check). Compared to the two standalone openings this removes an MSM(n) and
+  an iFFT(n) per opening and the separate pairing / IPA checks: on mnist the KZG verifier drops from 6.2 ms to
+  the no_com 3.9 ms and the IPA verifier from 69 ms to 27 ms (Oct 2026, local).
+- Artemis weight-polynomial params: the smallest power of two ≥ the number of weights (the circuit params are
+  reused when large enough), not 2^(k+⌈log₂ ℓ⌉). An IPA opening costs O(params.n) independent of the polynomial's
+  degree (≈4 MSMs of n plus n scalar multiplications for the generator folding), so the old rule inflated the
+  Artemis-IPA opening 16× on mnist and 2× on mobilenet. The two extra openings use `thread_rng` like halo2's
+  prover; `OsRng` samples one syscall per coefficient (≈6 µs each on macOS, 0.8 s at 2^17).
 
 ## Complete Experiment Inventory
 
@@ -380,6 +449,8 @@ cargo build --release
 # Example: Artemis with MNIST on KZG
 ./src/bin/test.zsh mnist kzg poly 5 .
 ```
+
+Local-run notes (Apple Silicon): build with the toolchain pinned in `rust-toolchain.toml` (plain `cargo build`, not `cargo +nightly`, which may resolve to a newer nightly that fails to build `pathfinder_simd`). Model files are fetched with `aws s3 sync s3://pps-artemis-artifacts/examples/models examples/cifar --no-sign-request`.
 
 ### Remote Execution with DoE-Suite
 

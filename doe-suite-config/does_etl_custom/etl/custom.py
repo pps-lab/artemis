@@ -113,9 +113,7 @@ class OsirisPreprocessTransformer(Transformer):
 
         # parse prover time
         #print(f'Prover time: {df["Prover time"]}')
-        df['prover_time_sec'] = (df['Prover time'].replace({'s':'*1'}, regex=True)
-                                            .dropna()
-                                            .apply(pd.eval))
+        df['prover_time_sec'] = df['Prover time'].dropna().apply(parse_rust_duration)
         #print(f'Prover time: {df["prover_time_sec"]}')
 
         df["proof_size_bytes"] = df["Proof size"].apply(pd.to_numeric)
@@ -129,11 +127,7 @@ class OsirisPreprocessTransformer(Transformer):
             measurements_ms = []
 
             for m in measurements:
-                if m.endswith('ms'):
-                    m = float(m.replace('ms', '')) / 1000
-                elif m.endswith('s'):
-                    m = float(m.replace('s', ''))
-                measurements_ms.append(m)
+                measurements_ms.append(parse_rust_duration(m))
 
             row['mean(verifier_time_sec)'] = statistics.mean(measurements_ms)
             row['count(verifier_time_sec)'] = len(measurements_ms)
@@ -181,6 +175,21 @@ class OsirisPreprocessTransformer(Transformer):
             df = compute_factor_vs_baseline(df, data_col=data_col, baseline_col="pc_type", baseline_value="kzg", result_col=[result_col_rel, result_col_abs], group_cols=["model", "cpsnark"])
 
         return df
+
+def parse_rust_duration(value) -> float:
+    """Parse a Rust `Duration` Debug string ("76.2s", "581.5ms", "35.1µs", "120ns") into seconds.
+
+    Note: the previous parser treated every string ending in 's' as seconds, so a sub-millisecond
+    entry such as "35µs" would have been read as 35 s.
+    """
+    if isinstance(value, (int, float)):
+        return float(value)
+    v = str(value).strip()
+    for suffix, scale in (("ns", 1e-9), ("µs", 1e-6), ("us", 1e-6), ("ms", 1e-3), ("s", 1.0)):
+        if v.endswith(suffix):
+            return float(v[: -len(suffix)]) * scale
+    return float(v)
+
 
 def compute_factor_vs_baseline(df, data_col, baseline_col, baseline_value, result_col, group_cols):
 
@@ -250,7 +259,7 @@ class FactorPerModelLoader(Loader):
         res.sort_values(by=["pc_type", "model", "cpsnark"], inplace=True)
 
         # filter out temp
-        res = res[(res["pc_type"] == "kzg") & ((res["cpsnark"] == "poly") | (res["cpsnark"] == "pedersen") | (res["cpsnark"] == "no_com") | (res["cpsnark"] == "poseidon") | (res["cpsnark"] == "cp_link+"))]
+        res = res[(res["pc_type"] == "kzg") & ((res["cpsnark"] == "poly") | (res["cpsnark"] == "pedersen") | (res["cpsnark"] == "no_com") | (res["cpsnark"] == "poseidon") | (res["cpsnark"] == "cp_link+") | (res["cpsnark"] == "cp_link_lego"))]
         res = res.filter(["model", "cpsnark", "max_rss_rel_factor_vs_nocom (no_com=1)", "prover_time_sec_rel_factor_vs_nocom (no_com=1)"])
 
         res.to_html(f"{output_dir}/model_rel_factor_vs_nocom.html")
@@ -260,7 +269,7 @@ class FactorPerModelLoader(Loader):
         res.sort_values(by=["pc_type", "model", "cpsnark"], inplace=True)
 
         # filter out temp
-        res = res[(res["pc_type"] == "kzg") & ((res["cpsnark"] == "poly") | (res["cpsnark"] == "pedersen") | (res["cpsnark"] == "no_com") | (res["cpsnark"] == "poseidon") | (res["cpsnark"] == "cp_link+"))]
+        res = res[(res["pc_type"] == "kzg") & ((res["cpsnark"] == "poly") | (res["cpsnark"] == "pedersen") | (res["cpsnark"] == "no_com") | (res["cpsnark"] == "poseidon") | (res["cpsnark"] == "cp_link+") | (res["cpsnark"] == "cp_link_lego"))]
         res = res.filter(["model", "cpsnark", "max_rss_abs_factor_vs_nocom", "prover_time_sec_abs_factor_vs_nocom"])
 
         res.to_html(f"{output_dir}/model_abs_factor_vs_nocom.html")
@@ -269,7 +278,7 @@ class FactorPerModelLoader(Loader):
         res.sort_values(by=["pc_type", "model", "cpsnark"], inplace=True)
 
         # filter out temp
-        res = res[(res["pc_type"] == "kzg") & ((res["cpsnark"] == "poly") | (res["cpsnark"] == "pedersen") | (res["cpsnark"] == "no_com") | (res["cpsnark"] == "poseidon") | (res["cpsnark"] == "cp_link+"))]
+        res = res[(res["pc_type"] == "kzg") & ((res["cpsnark"] == "poly") | (res["cpsnark"] == "pedersen") | (res["cpsnark"] == "no_com") | (res["cpsnark"] == "poseidon") | (res["cpsnark"] == "cp_link+") | (res["cpsnark"] == "cp_link_lego"))]
         res = res.filter(["model", "cpsnark", "max_rss_rel_factor_vs_nocom (poly=1)", "prover_time_sec_rel_factor_vs_nocom (poly=1)"])
 
         res.to_html(f"{output_dir}/model_rel_factor_vs_nocom.html")
@@ -350,12 +359,13 @@ class ProofSizeTableLoader(Loader):
             'poly': 'Artemis',
             'cp_link+': 'Apollo',
             'cp_link': 'Lunar',
+            'cp_link_lego': 'LegoSNARK',
             'poseidon': 'Poseidon'
         }
 
         df1['cpsnark'] = df1['cpsnark'].replace(replace_dict)
 
-        custom_order = ['no_com', 'poly', 'cp_link+', 'cp_link', 'poseidon']
+        custom_order = ['no_com', 'poly', 'cp_link+', 'cp_link', 'cp_link_lego', 'poseidon']
         custom_order = [replace_dict[x] for x in custom_order]
         df1['cpsnark'] = pd.Categorical(df1['cpsnark'], categories=custom_order, ordered=True)
 
@@ -407,7 +417,7 @@ class LargeTableLoader(Loader):
         df1['model'] = pd.Categorical(df1['model'], categories=[model_map[m] for m in model_order], ordered=True)
 
         # Rename and order SNARKs
-        snark_map = {'no_com': 'No Com.', 'poly': 'Artemis', 'cp_link+': 'Apollo', 'cp_link_fast': 'Lunar', 'poseidon': 'Poseidon'}
+        snark_map = {'no_com': 'No Com.', 'poly': 'Artemis', 'cp_link+': 'Apollo', 'cp_link_fast': 'Lunar', 'cp_link_lego': 'LegoSNARK', 'poseidon': 'Poseidon'}
         snark_order = list(snark_map.keys())
         df1['cpsnark'] = df1['cpsnark'].replace(snark_map)
         df1['cpsnark'] = pd.Categorical(df1['cpsnark'], categories=[snark_map[s] for s in snark_order], ordered=True)

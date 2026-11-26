@@ -21,7 +21,7 @@ use halo2_proofs::poly::commitment::ParamsProver;
 use halo2_proofs::{
   circuit::{AssignedCell, Value}, halo2curves::ff::PrimeField, helpers::SerdeCurveAffine, poly::{kzg::commitment::ParamsKZG, Coeff, EvaluationDomain, Polynomial}
 };
-use halo2curves::pairing::{Engine, MultiMillerLoop};
+use halo2curves::pairing::{Engine, MillerLoopResult, MultiMillerLoop};
 use halo2curves::serde::SerdeObject;
 use kzg::commitment::KZGCommitmentScheme;
 use kzg::multiopen::ProverSHPLONK;
@@ -207,7 +207,7 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
   let l = thetas.len();
   let betas = (0..l).map(|_| Polynomial::<E::Scalar, Coeff>::from_coefficients_vec(vec![E::Scalar::random(rng.clone()); 3])).collect::<Vec<_>>();
   let us = vec![u.clone(); thetas.len()];
-  // theta shifts
+  // theta shifts: u'_j(X) = u(X / theta_j), i.e. coefficient i is scaled by theta_j^{-i}
   let theta_pows = thetas.iter().map(|theta| {
       let mut pows = vec![E::Scalar::ONE];
       for i in 1..HH.get_n() as usize {
@@ -215,14 +215,18 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
       }
       pows
   }).collect::<Vec<_>>();
-  //println!("Theta pows: {:?}", theta_pows);
+  let theta_inv_pows = thetas.iter().map(|theta| {
+      let theta_inv = theta.invert().unwrap();
+      let mut pows = vec![E::Scalar::ONE];
+      for i in 1..HH.get_n() as usize {
+          pows.push(pows[i - 1] * theta_inv);
+      }
+      pows
+  }).collect::<Vec<_>>();
 
-  //let urands: Vec<Polynomial<E::Scalar, Coeff>> = us.iter().zip(betas).map(|(u, beta)| u.clone() + &(beta * &z_v)).collect::<Vec<_>>();
-  let uprimes: Vec<Polynomial<E::Scalar, Coeff>> = theta_pows.iter().map(|pows| {
-      let coeffs = u.clone().values;
-      let shifted_coeffs = coeffs.iter().zip(pows.clone()).map(|(coeff, pow)| coeff.mul(pow.invert().unwrap())).collect::<Vec<_>>();
-      let uprime = Polynomial::from_coefficients_vec(shifted_coeffs);
-      uprime
+  let uprimes: Vec<Polynomial<E::Scalar, Coeff>> = theta_inv_pows.iter().map(|pows| {
+      let shifted_coeffs = u.values.iter().zip(pows.iter()).map(|(coeff, pow)| *coeff * pow).collect::<Vec<_>>();
+      Polynomial::from_coefficients_vec(shifted_coeffs)
   }).collect::<Vec<_>>();
 
   let hs: Vec<Polynomial<E::Scalar, Coeff>> = us.iter().zip(uprimes.clone()).zip(theta_pows).map(|((u, uprime), pow)| {
@@ -237,7 +241,8 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
 
   let h_coms = hs.iter().map(|h| params.commit_g1(&h)).collect::<Vec<_>>();
   let zv_com = params.commit_g1(&z_v);
-  let u_coms = us.iter().map(|u| params.commit_g1(&u)).collect::<Vec<_>>();
+  // All u_j are the same polynomial u: commit once and reuse the commitment.
+  let u_coms = vec![u_com; us.len()];
   let uprime_coms = uprimes.iter().map(|uprime| params.commit_g1(&uprime).to_affine()).collect::<Vec<_>>();
   // eval hjs on rho 
   // eval zv on rho
@@ -285,8 +290,13 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
       Blake2bRead<_, _, Challenge255<_>>,
       AccumulatorStrategy<_>,
   >(verifier_params, &proof_1[..], poly_coms_affine.clone(), vec![rho; polys.len()], rho_evals.clone());
-  let mut proof_size = poly_coms_affine.iter().map(|com| com.to_raw_bytes().len()).sum::<usize>();
-  proof_size += rho_evals.iter().map(|eval| eval.to_raw_bytes().len()).sum::<usize>();
+  // Proof elements (compressed points, like the halo2 transcript): the l commitments to h_j and the l
+  // commitments to u'_j, the evaluations h_j(rho), u(rho), u'_j(rho*theta_j) (z_v(rho) is recomputed by
+  // the verifier; u's commitment is part of the statement) and the two batched opening proofs.
+  let point_len = E::G1Affine::identity().to_bytes().as_ref().len();
+  let scalar_len = E::Scalar::ZERO.to_raw_bytes().len();
+  let mut proof_size = hs.len() * point_len + h_evals.len() * scalar_len + scalar_len;
+  proof_size += proof_1.len() + proof_2.len();
   verify::<
       KZGCommitmentScheme<E>,
       VerifierSHPLONK<_>,
@@ -294,10 +304,10 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
       Blake2bRead<_, _, Challenge255<_>>,
       AccumulatorStrategy<_>,
   >(verifier_params, &proof_2[..], uprime_coms.clone(), rho_thetas, uprime_evals.clone());
-  proof_size += uprime_coms.iter().map(|eval| eval.to_raw_bytes().len()).sum::<usize>();
-  proof_size += uprime_evals.iter().map(|eval| eval.to_raw_bytes().len()).sum::<usize>();
+  proof_size += uprime_coms.len() * point_len + uprime_evals.len() * scalar_len;
 
-  let uprime_evals = uprimes.iter().zip(thetas).map(|(uprime, theta)| uprime.evaluate(rho*theta)).collect::<Vec<_>>();
+  // The verifier checks the relation on the evaluations contained in the proof (it must not evaluate
+  // the degree-2^k polynomials itself).
   for i in 0..hs.len() {
       let lhs = h_evals[i] * zv_eval;
       let rhs: E::Scalar = u_evals[i] - uprime_evals[i];
@@ -496,7 +506,7 @@ pub fn cplink1_lite<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord, G1Affine:
   u: &Polynomial<E::Scalar, Coeff>,
   chat: &E::G1,
   bigc: &E::G1,
-  z: &Polynomial<E::Scalar, Coeff>,
+  zdiv: &VanishingDivisor<E::Scalar>,
   poly: &Polynomial<E::Scalar, Coeff>,
   params: &ParamsKZG<E>,
   //ck: CS2_PP<E>,
@@ -522,7 +532,7 @@ pub fn cplink1_lite<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord, G1Affine:
       println!("U size: {:?}, Poly size {:?}", u.len(), poly.len());
       //let zeros: usize = u.iter().map(|x| if x.is_zero_vartime() {1} else {0}).sum();
       //println!("zeros: {:?}", zeros);
-      let (q, r) = poly_divmod(&u, &z);  
+      let (q, r) = zdiv.divmod(u);
       // u = q * z + r
       // chat = d_small * z_com + cprime
       //println!("Diff: {:?}", (q.clone() *z + &r - u).is_zero() );
@@ -542,10 +552,8 @@ pub fn cplink1_lite<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord, G1Affine:
   // vanishing[HH.get_n() as usize] = E::Scalar::ONE;
   //let vanishing_poly = HH.coeff_from_vec(vanishing);
 
-  let q = poly.clone() - &uhat;
-  //let (q, r) = q.divide_with_q_and_r(&zhats[l]).unwrap();
-  let (q, r) = poly_divmod(&q, &z);
-  assert!(r.is_zero(), "R value:, Q value:\n, {:?}, ", r.values.len());
+  // poly agrees with uhat on the rows where z vanishes, so the division is exact (checked in debug builds).
+  let q = zdiv.div_exact(&(poly.clone() - &uhat));
 
   let large_q = second_timer.elapsed();
   println!("Large q: {:?}", large_q - uhats);
@@ -595,42 +603,30 @@ pub fn cplink1_lite<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord, G1Affine:
   (*chat, d_small, cprime, wcom, *bigc, d, x, zz, proving_time)
 }
 
-pub fn verify1_lite<P: Engine + Debug> (
+pub fn verify1_lite<P: MultiMillerLoop + Debug> (
   cprime: P::G1,
   chat: P::G1,
   d_small: P::G1,
-  params: ParamsKZG<P>,
+  params: &ParamsKZG<P>,
   z_com: P::G2,
-  wcom: P::G1,
   bigc: P::G1,
   d: P::G1,
-  x: P::Scalar,
-  z: P::Scalar,
 ) -> Duration {
   let verifier_timer = Instant::now();
-  // First CPlink1 check:
-  // chat = d_small * z + cprime
-  // 
-  let term1 = P::pairing(&chat.to_affine(), &params.g2());
-  let term2 = P::pairing(&d_small.to_affine(), &z_com.to_affine());
-  let term3 = P::pairing(&cprime.to_affine(), &params.g2());
-  assert_eq!(term1, term2 + term3);
-
-  // Second CPLink1 check:
-  let term1 = P::pairing(&wcom.to_affine(), &params.commit_g2(&Polynomial::from_coefficients_vec(vec![-x, P::Scalar::ONE])).to_affine());
-  let term2 = P::pairing(&bigc.to_affine(), &params.g2());
-  let term3 = P::pairing(&d.to_affine(), &z_com.to_affine());
-
-  let term4 = P::pairing(&cprime.to_affine(), &params.g2());
-
-  let term5 = P::pairing(&params.commit_g1(&Polynomial::from_coefficients_vec(vec![z])).to_affine(), &params.s_g2());
-
-  //let lhs = term1 + term3 + term4 + term5;
-  let lhs = term3 + term4;
-  let rhs = term2;
-  assert_eq!(lhs, rhs);
-  println!("CPLINK1: Verifier time: {:?}", verifier_timer.elapsed());
-  verifier_timer.elapsed()
+  // Check 1 (weight chunk):      e(chat, g2) == e(d_small, z_com) * e(cprime, g2)
+  // Check 2 (advice column):     e(bigc, g2) == e(d, z_com) * e(cprime, g2)
+  // Rewritten as  e(chat - cprime, g2) * e(-d_small, z_com) == 1  (and likewise for check 2) and batched
+  // with a random scalar r into a single 2-pairing multi-Miller loop with one final exponentiation.
+  let r = P::Scalar::random(OsRng);
+  let a = (chat - cprime + (bigc - cprime) * r).to_affine();
+  let b = (-(d_small + d * r)).to_affine();
+  let g2 = P::G2Prepared::from(params.g2());
+  let z_com = P::G2Prepared::from(z_com.to_affine());
+  let ok = P::multi_miller_loop(&[(&a, &g2), (&b, &z_com)]).final_exponentiation() == P::Gt::identity();
+  assert!(ok, "CPLINK1: verification failed");
+  let elapsed = verifier_timer.elapsed();
+  println!("CPLINK1: Verifier time: {:?}", elapsed);
+  elapsed
 }
 
 // Helper function for zkFFT: split vector in half
@@ -1404,4 +1400,227 @@ pub fn poly_divmod<F: Field + WithSmallOrderMulGroup<3>>(u: &Polynomial<F, Coeff
   let r = poly_sub(u, &poly_mul(v, &q));
 
   (q, r)
+}
+
+/// Division with remainder by the vanishing polynomial Z of a subset S of the evaluation domain H (|H| = n = 2^k),
+/// i.e. any monic divisor with Z | X^n - 1 (Lunar's Z_i on a block W_i of H, Apollo's Z on the weight rows).
+/// Costs six size-n FFTs for a division with remainder and two for an exact division, independent of deg Z;
+/// the generic `poly_divmod` above costs about (n / deg Z) size-2n FFT multiplications on the same inputs.
+///
+/// Everything that depends only on the divisor is computed once here (setup): the complementary factor
+/// w = (X^n - 1) / Z evaluated on H (zero outside S), and 1/Z and 1/w evaluated on the coset zeta*H, where
+/// neither vanishes.
+///
+/// Write u = q*Z + r with deg r < deg Z = d. Then u*w = q*(X^n - 1) + r*w with deg(r*w) < d + (n - d) = n, so
+/// r*w is u*w reduced mod X^n - 1: the cyclic convolution of u and w on H, i.e. the pointwise product of their
+/// evaluations on H. r = (r*w)/w and q = (u - r)/Z are then exact divisions, done pointwise on the coset.
+pub struct VanishingDivisor<F: WithSmallOrderMulGroup<3>> {
+  pub z: Polynomial<F, Coeff>,
+  pub degree: usize,
+  domain: EvaluationDomain<F>,
+  w_evals: Vec<F>,
+  z_coset_inv: Vec<F>,
+  w_coset_inv: Vec<F>,
+}
+
+impl<F: WithSmallOrderMulGroup<3>> VanishingDivisor<F> {
+  pub fn new(k: u32, z: &Polynomial<F, Coeff>) -> Self {
+    use ff::BatchInvert;
+    let n = 1usize << k;
+    let z = z.normalize();
+    let degree = z.values.len() - 1;
+    assert!(degree >= 1 && degree < n, "divisor degree {} must be in [1, 2^k)", degree);
+    assert!(z.values[degree] == F::ONE, "divisor must be monic");
+    // j = 2: the "extended" domain is then the coset zeta*H of size n itself (with j = 1 the fork's
+    // extended_to_coeff truncates to 0 coefficients).
+    let domain = EvaluationDomain::<F>::new(2, k);
+    assert_eq!(domain.extended_len(), n);
+
+    let mut z_pad = z.values.clone();
+    z_pad.resize(n, F::ZERO);
+    let z_coset = domain.coeff_to_extended(Polynomial::from_coefficients_vec(z_pad)).values;
+    assert!(z_coset.iter().all(|v| !v.is_zero_vartime()), "divisor vanishes on the coset: it does not divide X^n - 1");
+    let mut z_coset_inv = z_coset.clone();
+    z_coset_inv.iter_mut().batch_invert();
+    // X^n - 1 is the constant zeta^n - 1 on the coset.
+    let t = F::ZETA.pow_vartime([n as u64]) - F::ONE;
+    let t_inv = t.invert().unwrap();
+    let w_coset: Vec<F> = z_coset_inv.iter().map(|zi| *zi * t).collect();
+    let w_coset_inv: Vec<F> = z_coset.iter().map(|zc| *zc * t_inv).collect();
+    let w_coeffs = domain.extended_to_coeff(Polynomial { values: w_coset, _marker: PhantomData });
+    let w_evals = domain.coeff_to_lagrange(Polynomial::from_coefficients_vec(w_coeffs)).values;
+    Self { z, degree, domain, w_evals, z_coset_inv, w_coset_inv }
+  }
+
+  pub fn n(&self) -> usize {
+    self.w_evals.len()
+  }
+
+  fn padded(&self, u: &Polynomial<F, Coeff>) -> Polynomial<F, Coeff> {
+    let n = self.n();
+    assert!(u.values.len() <= n, "dividend has {} coefficients, the domain has {}", u.values.len(), n);
+    let mut v = u.values.clone();
+    v.resize(n, F::ZERO);
+    Polynomial::from_coefficients_vec(v)
+  }
+
+  /// (q, r) with u = q*Z + r and deg r < deg Z; requires deg u < n.
+  pub fn divmod(&self, u: &Polynomial<F, Coeff>) -> (Polynomial<F, Coeff>, Polynomial<F, Coeff>) {
+    let n = self.n();
+    let d = self.degree;
+    let u = u.normalize();
+    if u.values.len() <= d {
+      return (Polynomial::zero(), u);
+    }
+    let u_pad = self.padded(&u);
+    // r*w = (u*w) mod (X^n - 1): pointwise product of the evaluations on H.
+    let mut rw = self.domain.coeff_to_lagrange(u_pad.clone());
+    rw.values.iter_mut().zip(self.w_evals.iter()).for_each(|(a, w)| *a *= w);
+    let rw = self.domain.lagrange_to_coeff(rw);
+    // r = (r*w) / w, exact, on the coset.
+    let mut r_coset = self.domain.coeff_to_extended(rw);
+    r_coset.values.iter_mut().zip(self.w_coset_inv.iter()).for_each(|(a, w)| *a *= w);
+    // q = (u - r) / Z, exact, on the coset.
+    let mut q_coset = self.domain.coeff_to_extended(u_pad);
+    q_coset.values.iter_mut().zip(r_coset.values.iter()).zip(self.z_coset_inv.iter())
+      .for_each(|((a, r), z)| *a = (*a - r) * z);
+    let mut r = self.domain.extended_to_coeff(r_coset);
+    debug_assert!(r[d..].iter().all(|c| c.is_zero_vartime()), "remainder has degree >= deg Z");
+    r.truncate(d);
+    let mut q = self.domain.extended_to_coeff(q_coset);
+    q.truncate(n - d);
+    (Polynomial::from_coefficients_vec(q).normalize(), Polynomial::from_coefficients_vec(r).normalize())
+  }
+
+  /// u / Z for u divisible by Z (deg u < n); two FFTs. Exactness is only checked in debug builds.
+  pub fn div_exact(&self, u: &Polynomial<F, Coeff>) -> Polynomial<F, Coeff> {
+    let n = self.n();
+    let u_pad = self.padded(u);
+    let mut q_coset = self.domain.coeff_to_extended(u_pad);
+    q_coset.values.iter_mut().zip(self.z_coset_inv.iter()).for_each(|(a, z)| *a *= z);
+    let mut q = self.domain.extended_to_coeff(q_coset);
+    q.truncate(n - self.degree);
+    let q = Polynomial::from_coefficients_vec(q).normalize();
+    debug_assert!(self.divmod(u).1.is_zero(), "division is not exact");
+    q
+  }
+}
+
+#[cfg(test)]
+mod vanishing_divisor_tests {
+  use super::*;
+  use halo2curves::bn256::Fr;
+  use rand_core::OsRng;
+
+  fn random_poly(len: usize) -> Polynomial<Fr, Coeff> {
+    Polynomial::from_coefficients_vec((0..len).map(|_| Fr::random(OsRng)).collect())
+  }
+
+  fn check(k: u32, start: usize, d: usize, u_len: usize) {
+    let n = 1usize << k;
+    let hh = EvaluationDomain::<Fr>::new(1, k);
+    let hh_vals: Vec<Fr> = powers(hh.get_omega()).take(n).collect();
+    let z = vanishing_on_set(&hh_vals[start..start + d]);
+    let zdiv = VanishingDivisor::new(k, &z);
+    let u = random_poly(u_len);
+    let (q, r) = zdiv.divmod(&u);
+    let (q_ref, r_ref) = poly_divmod(&u, &z);
+    assert_eq!(q.normalize().values, q_ref.normalize().values, "quotient mismatch (k={}, d={}, u_len={})", k, d, u_len);
+    assert_eq!(r.normalize().values, r_ref.normalize().values, "remainder mismatch (k={}, d={}, u_len={})", k, d, u_len);
+    assert!(r.values.len() <= d);
+    let back = q.naive_mul(&z) + &r;
+    assert_eq!(back.normalize().values, u.normalize().values);
+    // Exact division of q*Z.
+    let qz = q.naive_mul(&z);
+    assert_eq!(zdiv.div_exact(&qz).normalize().values, q.normalize().values);
+  }
+
+  #[test]
+  fn divmod_matches_generic_division() {
+    check(8, 0, 37, 256);        // Lunar: prefix block, full-degree dividend
+    check(8, 3 * 37, 37, 256);   // a later block
+    check(8, 0, 1, 256);         // single root
+    check(8, 0, 255, 256);       // d = n - 1
+    check(8, 0, 37, 200);        // deg u < n - 1
+    check(8, 0, 37, 20);         // deg u < d: trivial
+    check(10, 5, 100, 1024);
+  }
+}
+
+#[cfg(test)]
+mod multiexp_tests {
+    use halo2_proofs::arithmetic::{best_multiexp, multiexp_batch_affine, multiexp_chunked};
+    use ff::Field;
+    use group::{prime::PrimeCurveAffine, Curve, Group};
+    use halo2_proofs::halo2curves::bn256::{Fr, G1Affine, G1};
+    use rand_core::OsRng;
+
+    #[test]
+    fn batch_affine_matches_chunked() {
+        let max_k = 14;
+        let n = 1 << max_k;
+        let points: Vec<G1> = (0..n).map(|_| G1::random(OsRng)).collect();
+        let mut bases = vec![G1Affine::identity(); n];
+        G1::batch_normalize(&points, &mut bases);
+        // scalars: random, plus small, zero and repeated values (common in advice columns)
+        let mut scalars: Vec<Fr> = (0..n).map(|_| Fr::random(OsRng)).collect();
+        for i in 0..n / 4 {
+            scalars[i] = Fr::from((i % 7) as u64);
+        }
+        scalars[n / 2] = -Fr::ONE;
+        scalars[n / 2 + 1] = Fr::ZERO;
+        for k in [10usize, 12, 13, max_k] {
+            let m = 1 << k;
+            let a = multiexp_batch_affine(&scalars[..m], &bases[..m]);
+            let b = multiexp_chunked(&scalars[..m], &bases[..m]);
+            assert_eq!(a.to_affine(), b.to_affine(), "k = {}", k);
+        }
+        // odd length and a shorter coefficient vector than base vector
+        let m = (1 << 13) + 517;
+        let a = best_multiexp(&scalars[..m], &bases);
+        let b = multiexp_chunked(&scalars[..m], &bases[..m]);
+        assert_eq!(a.to_affine(), b.to_affine());
+        // repeated bases (the same point many times => many doublings in the batch)
+        let rep: Vec<G1Affine> = (0..(1 << 12)).map(|i| bases[i % 3]).collect();
+        let a = multiexp_batch_affine(&scalars[..rep.len()], &rep);
+        let b = multiexp_chunked(&scalars[..rep.len()], &rep);
+        assert_eq!(a.to_affine(), b.to_affine());
+    }
+}
+
+#[cfg(test)]
+mod fft_tests {
+    use ff::{Field, WithSmallOrderMulGroup};
+    use halo2_proofs::arithmetic::{best_fft, eval_polynomial};
+    use halo2_proofs::halo2curves::bn256::Fr;
+    use halo2_proofs::poly::EvaluationDomain;
+    use rand_core::OsRng;
+
+    /// FFT / iFFT through the domain (whatever `FFT=` selects) against naive evaluation.
+    #[test]
+    fn fft_matches_naive_evaluation() {
+        for k in [0u32, 1, 2, 4, 10, 13] {
+            let domain = EvaluationDomain::<Fr>::new(3, k);
+            let n = 1usize << k;
+            let coeffs: Vec<Fr> = (0..n).map(|_| Fr::random(OsRng)).collect();
+            let omega = domain.get_omega();
+            let mut evals = coeffs.clone();
+            best_fft(&mut evals, omega, k, domain.get_fft_data(n), false);
+            for i in [0usize, 1, 2, n / 2, n - 1].into_iter().filter(|&i| i < n) {
+                assert_eq!(evals[i], eval_polynomial(&coeffs, omega.pow_vartime([i as u64])), "k={} i={}", k, i);
+            }
+            // round trip through the domain's own conversions (uses the inverse twiddles)
+            let back = domain.lagrange_to_coeff(domain.lagrange_from_vec(evals.clone()));
+            assert_eq!(&back.values[..], &coeffs[..]);
+            // extended domain (size 2^(k+2)) evaluated on the coset
+            let ext = domain.coeff_to_extended(domain.coeff_from_vec(coeffs.clone()));
+            let zeta = Fr::ZETA;
+            let ext_omega = domain.get_extended_omega();
+            for i in [0usize, 1, 5].into_iter().filter(|&i| i < ext.values.len()) {
+                assert_eq!(ext.values[i], eval_polynomial(&coeffs, zeta * ext_omega.pow_vartime([i as u64])), "ext k={} i={}", k, i);
+            }
+            let back = domain.extended_to_coeff(ext);
+            assert_eq!(&back[..n], &coeffs[..]);
+        }
+    }
 }
