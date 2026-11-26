@@ -2,9 +2,14 @@
 """Sweep driver for the TLSNotary / Artemis benchmark (see README.md).
 
 Each measurement is one CSV row. ProveKit rows are timed in-process by
-`artemis-bench`; Barretenberg rows are the wall-clock time of the `bb` CLI,
+`artemis-bench`. Barretenberg prover times are the wall-clock time of `bb prove`
 with the median wall-clock time of the same command on an empty circuit
-subtracted (both values are kept in the CSV).
+subtracted (both values are kept in the CSV). Barretenberg verifier times are
+timed in-process by the patched `bb` (BB_TIME_VERIFY, barretenberg-dump.patch):
+the median of VERIFY_REPS verifications after one warm-up, without process
+start-up and file I/O. (Subtracting the empty-circuit `bb verify` would also
+subtract the verifier's fixed cost, including its pairing; `verifier_raw_s` and
+`baseline_verify_s` keep the CLI wall-clock values for reference.)
 """
 
 import argparse
@@ -30,6 +35,8 @@ LEGO_BENCH = ROOT / "pcs/target/release/lego_bench"
 # Barretenberg built from source with barretenberg-dump.patch (./run.sh setup-bb-dump): writes the wire
 # columns of the proof it produces. Only the LegoSNARK rows need it.
 BB_DUMP = os.environ.get("BB_DUMP", str(ROOT / "aztec-packages/barretenberg/cpp/build/bin/bb"))
+# In-process repetitions of the UltraHonk verifier per measurement (patched bb, BB_TIME_VERIFY); median reported.
+VERIFY_REPS = int(os.environ.get("VERIFY_REPS", "20"))
 BB_CRS = os.environ.get("BB_CRS", str(Path.home() / ".bb-crs/bn254_g1.dat"))
 NARGO = os.environ.get("NARGO", "nargo")
 BB = os.environ.get("BB", "bb")
@@ -251,6 +258,20 @@ def bb_once(dst, name):
     return prove, verify, rss
 
 
+def bb_verify_inproc(target):
+    """In-process UltraHonk verifier time in seconds: median of VERIFY_REPS runs of the patched bb (after one
+    warm-up verification in the same process), VK deserialisation + verification, no process start-up or I/O."""
+    if not Path(BB_DUMP).exists():
+        raise RuntimeError(f"Barretenberg verifier timing needs the patched bb at {BB_DUMP} (./run.sh setup-bb-dump)")
+    proc = subprocess.run([str(c) for c in [BB_DUMP, "verify", "-k", target / "vk", "-p", target / "proof",
+                                            "-i", target / "public_inputs"]],
+                          capture_output=True, text=True, env={**os.environ, "BB_TIME_VERIFY": str(VERIFY_REPS)})
+    if proc.returncode != 0:
+        raise RuntimeError(f"bb verify (timed) failed:\n{proc.stderr[-2000:]}")
+    line = next(l for l in proc.stderr.splitlines() if l.startswith("BB_VERIFY_NS "))
+    return statistics.median(int(x) for x in line.split()[1:]) / 1e9
+
+
 def bb_setup(dst, name):
     sh([NARGO, "execute", "--silence-warnings"], cwd=dst)
     target = dst / "target"
@@ -281,7 +302,7 @@ def run_bb(dst, template, runs):
         prove, verify, rss = bb_once(dst, template)
         rows.append({
             "run": run, "constraints": gates, "prover_s": max(prove - base_p, 0.0),
-            "verifier_s": max(verify - base_v, 0.0),
+            "verifier_s": bb_verify_inproc(dst / "target"),
             "proof_bytes": (dst / "target/proof").stat().st_size, "max_rss_bytes": rss,
             "prover_raw_s": prove, "verifier_raw_s": verify, "baseline_prove_s": base_p,
             "baseline_verify_s": base_v,
@@ -324,7 +345,7 @@ def run_lego(dst, row, template, n, runs):
         rows.append({
             "run": run, "constraints": gates,
             "prover_s": max(prove - base_p, 0.0) + m["prove_runs"][run],
-            "verifier_s": max(verify - base_v, 0.0) + m["verify_runs"][run % len(m["verify_runs"])],
+            "verifier_s": bb_verify_inproc(target) + m["verify_runs"][run % len(m["verify_runs"])],
             "proof_bytes": (target / "proof").stat().st_size + m["proof_bytes"],
             "max_rss_bytes": max(rss, link_rss), "commit_s": m["commit_s"], "opening_s": m["prove_runs"][run],
             "prover_raw_s": prove, "verifier_raw_s": verify, "baseline_prove_s": base_p,

@@ -39,6 +39,51 @@ index fa6b785..70e7674 100644
          target_link_libraries(bb PRIVATE ipc)
      endif()
      if(ENABLE_STACKTRACES)
+diff --git a/barretenberg/cpp/src/barretenberg/bbapi/bbapi_ultra_honk.cpp b/barretenberg/cpp/src/barretenberg/bbapi/bbapi_ultra_honk.cpp
+index 659a40e..b488b87 100644
+--- a/barretenberg/cpp/src/barretenberg/bbapi/bbapi_ultra_honk.cpp
++++ b/barretenberg/cpp/src/barretenberg/bbapi/bbapi_ultra_honk.cpp
+@@ -9,6 +9,11 @@
+ #include "barretenberg/numeric/uint256/uint256.hpp"
+ #include "barretenberg/ultra_honk/ultra_prover.hpp"
+ #include "barretenberg/ultra_honk/ultra_verifier.hpp"
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
+ 
+ namespace bb::bbapi {
+ 
+@@ -131,6 +136,28 @@ bool _verify(const std::vector<uint8_t>& vk_bytes,
+     auto complete_proof = concatenate_proof<Flavor>(public_inputs, proof);
+     bool verified = verifier.verify_proof(complete_proof).result;
+ 
++    // tlsn-bench: in-process verifier time (BB_TIME_VERIFY=<reps>). After the call above (warm-up: loads the
++    // G2 points of the CRS), runs VK deserialisation + verification <reps> more times on a fresh verifier and
++    // prints `BB_VERIFY_NS <ns> ...` (one value per repetition) to stderr. Excludes process start-up and file I/O.
++    if (const char* reps_env = std::getenv("BB_TIME_VERIFY"); reps_env != nullptr && verified) {
++        const long reps = std::max(1L, std::strtol(reps_env, nullptr, 10));
++        std::string line = "BB_VERIFY_NS";
++        for (long i = 0; i < reps; i++) {
++            const auto start = std::chrono::steady_clock::now();
++            auto vk_i = std::make_shared<VerificationKey>(from_buffer<VerificationKey>(vk_bytes));
++            Verifier verifier_i{ std::make_shared<VKAndHash>(vk_i) };
++            auto proof_i = concatenate_proof<Flavor>(public_inputs, proof);
++            const bool ok = verifier_i.verify_proof(proof_i).result;
++            const auto ns =
++                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
++            if (!ok) {
++                throw_or_abort("tlsn-bench: timed verification failed");
++            }
++            line += " " + std::to_string(ns);
++        }
++        std::fprintf(stderr, "%s\n", line.c_str());
++    }
++
+     if (verified) {
+         info("Proof verified successfully");
+     } else {
 diff --git a/barretenberg/cpp/src/barretenberg/ipc/CMakeLists.txt b/barretenberg/cpp/src/barretenberg/ipc/CMakeLists.txt
 index 99e29c9..d5fe694 100644
 --- a/barretenberg/cpp/src/barretenberg/ipc/CMakeLists.txt

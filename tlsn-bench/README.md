@@ -10,7 +10,7 @@ pcs/                    external commitment: Pedersen + zero-knowledge IPA over 
                         LegoSNARK CP_link (lego.rs, lego_bench)
 provekit-artemis.patch  the Artemis hook for worldfnd/provekit @ 893f6d58 (applied by ./run.sh setup)
 provekit/               patched ProveKit checkout (not tracked)
-barretenberg-dump.patch wire-column dump for Barretenberg v5.0.0-nightly.20260324 (./run.sh setup-bb-dump)
+barretenberg-dump.patch wire-column dump + in-process verifier timing for Barretenberg v5.0.0-nightly.20260324 (./run.sh setup-bb-dump)
 aztec-packages/         patched Barretenberg checkout (not tracked)
 bench.py, run.sh        sweep driver, results as CSV
 plot.py                 plot + tables (results/summary.md)
@@ -56,9 +56,10 @@ Artemis rows pack 31 bytes per field element inside the proof system.
 
 - **ProveKit** (`worldfnd/provekit` @ `893f6d58`, Noir `v1.0.0-beta.26`, Spartan + WHIR over the BN254
   scalar field, Skyscraper hash, hiding witness commitment). Timed in-process.
-- **Barretenberg** (`bb`, UltraHonk with ZK, default verifier target; local `nargo`). Timed as the
-  wall-clock of `bb prove` / `bb verify` minus the median wall-clock of the same command on the `empty`
-  circuit; both raw values are in the CSV (`prover_raw_s`, `baseline_prove_s`).
+- **Barretenberg** (`bb`, UltraHonk with ZK, default verifier target; local `nargo`). Prover timed as the
+  wall-clock of `bb prove` minus the median wall-clock of the same command on the `empty` circuit; both raw
+  values are in the CSV (`prover_raw_s`, `baseline_prove_s`). Verifier timed in-process by the patched `bb`
+  (below).
 
 ## The Artemis hook in ProveKit
 
@@ -171,12 +172,16 @@ every predicate and payload size needs its own trusted setup, in addition to the
   evaluation. Excluded: Noir compilation, key generation, ACVM witness generation (`witgen_s`), generator
   setup.
 - **Verifier time**: ProveKit: mean of 5 in-process repetitions; Artemis includes the IPA check (one MSM of
-  size `k`). Barretenberg: wall-clock of `bb verify` minus the empty-circuit baseline, so small values are
-  noisy.
+  size `k`). Barretenberg: in-process, median of `VERIFY_REPS` (default 20)
+  verifications after one warm-up in the same `bb verify` process (`BB_TIME_VERIFY`, added by
+  `barretenberg-dump.patch`; needs `./run.sh setup-bb-dump`): VK deserialisation + UltraHonk verification
+  including its pairing, without process start-up and file I/O. (Earlier runs subtracted the empty-circuit
+  `bb verify` wall-clock, which also removed the verifier's fixed cost; `verifier_raw_s` and
+  `baseline_verify_s` still hold those CLI values.)
 - **Proof size**: ProveKit transcript + hints + public inputs; Artemis adds `c_mu` and the opening
   (compressed points). Barretenberg: size of the `proof` file; LegoSNARK adds 32 bytes.
 - **LegoSNARK row** (`lego_estimate`): prover = `bb prove` of the `nocom` circuit + the link prover
-  (`opening_s`, in-process); verifier = `bb verify` + the multi-pairing (5 repetitions); memory = the larger
+  (`opening_s`, in-process); verifier = in-process `bb verify` + the multi-pairing (5 repetitions); memory = the larger
   of `bb prove` and the link prover process. The Pedersen commitment is `commit_s` and not counted. The
   CSV rows contain a `bb prove` run of their own session; because the circuit is the `nocom` circuit and
   `bb prove` drifts by several percent between sessions, the plot and the tables use the `nocom` row plus
