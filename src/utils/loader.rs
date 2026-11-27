@@ -73,6 +73,14 @@ pub fn load_model_msgpack(config_path: &str, inp_path: &str, witness_column: boo
   if model.num_random.is_none() {
     model.num_random = Some(20001)
   };
+  // `NUM_RANDOM` raises the number of random constants (the FC layers need one per input
+  // feature; gpt2_p.msgpack was generated with 1024, GPT-2's FC layers need 2304).
+  if let Some(n) = std::env::var("NUM_RANDOM").ok().and_then(|v| v.parse::<i64>().ok()) {
+    if n > model.num_random.unwrap() {
+      println!("NUM_RANDOM: num_random {} -> {}", model.num_random.unwrap(), n);
+      model.num_random = Some(n);
+    }
+  };
 
   model
 }

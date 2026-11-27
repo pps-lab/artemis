@@ -117,7 +117,15 @@ case "$name" in
         ;;
     
     gpt2)
-        if [ "$cp_snark" = "poseidon" ] || [ "$cp_snark" = "sha256" ]; then
+        if [ "$cp_snark" = "poseidon" ]; then
+            # Single Poseidon sponge (Pow5 chip: 4 advice columns) over the packed weights needs ~135M rows
+            # whatever the column count: 154.7M rows in total at 20 columns, above 2^27 (src/bin/row_count.rs),
+            # so k = 28. gpt2_p.msgpack has num_random = 1024, the FC layers need 2304 (gpt2.msgpack: 60001).
+            cols=20
+            rows=28
+            poly_cols=0
+            export NUM_RANDOM=60001
+        elif [ "$cp_snark" = "sha256" ]; then
             cols=20
             rows=27
             poly_cols=0
