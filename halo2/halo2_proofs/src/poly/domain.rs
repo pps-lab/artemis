@@ -154,7 +154,7 @@ impl<F: WithSmallOrderMulGroup<3>> EvaluationDomain<F> {
             barycentric_weight,
             fft_data: FFTData::<F>::new(n as usize, omega, omega_inv),
             extended_fft_data: FFTData::<F>::new(
-                (1 << extended_k) as usize,
+                1usize << extended_k,
                 extended_omega,
                 extended_omega_inv,
             ),
