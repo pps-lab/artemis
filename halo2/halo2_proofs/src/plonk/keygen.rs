@@ -253,7 +253,13 @@ where
 
     let fixed_commitments = fixed
         .iter()
-        .map(| poly| params.commit_lagrange(poly, Blind::default()).to_affine())
+        .map(|poly| {
+            if crate::plonk::fake_setup() {
+                C::identity()
+            } else {
+                params.commit_lagrange(poly, Blind::default()).to_affine()
+            }
+        })
         .collect();
     Ok(VerifyingKey::from_parts(
         domain,

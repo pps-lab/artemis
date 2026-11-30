@@ -100,7 +100,14 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
   // let empty_circuit = circuit.clone();
   // let mut proof_circuit = circuit.clone();
 
-  let params = get_ipa_params(format!("{}/params_ipa", directory).as_str(), degree);
+  // FAKE_SETUP=1 (memory / time measurements only): cheap distinct generators instead of the hashed ones
+  // (never written to the params cache), keygen without the verifying-key commitments, no MockProver,
+  // empty public inputs, no verification. The proving key and create_proof are unchanged.
+  let fake = halo2_proofs::plonk::fake_setup();
+  if fake {
+    println!("FAKE_SETUP: fake params / verifying key; the proof will not verify (memory/time only)");
+  }
+  let params = if fake { ParamsIPA::<EqAffine>::new_fake(degree) } else { get_ipa_params(format!("{}/params_ipa", directory).as_str(), degree) };
 
   let circuit_duration = start.elapsed();
   println!(
@@ -125,8 +132,8 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
 
 
   // MockProver::run is only used to synthesize once and populate PUBLIC_VALS; it is dropped right after.
-  let mock_prover = MockProver::run(degree, &circuit, vec![vec![]]).unwrap();
-  if std::env::var("MOCK_VERIFY").is_ok() {
+  let mock_prover = if fake { None } else { Some(MockProver::run(degree, &circuit, vec![vec![]]).unwrap()) };
+  if !fake && std::env::var("MOCK_VERIFY").is_ok() {
     // The run above used an empty instance column (it only fills PUBLIC_VALS); re-run with the
     // public values so that the copy constraints to the instance column are checked too.
     let mock_prover = MockProver::run(degree, &circuit, vec![get_public_values()]).unwrap();
@@ -188,7 +195,9 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
   let mut public_vals = vec![vec![]];
   //let mut betas = vec![vec![]; poly_col_len];
 
-  public_vals[0] = get_public_values();
+  if !fake {
+    public_vals[0] = get_public_values();
+  }
   drop(mock_prover);
   if commit_poly { 
     public_vals[0][0] = rho;
@@ -308,7 +317,7 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
   };
 
   let mut verifying_time = vec![];
-  for _ in 0..num_runs {
+  for _ in 0..(if fake { 0 } else { num_runs }) {
     let verification = Instant::now();
     let mut transcript = Blake2bRead::<_, _, Challenge255<_>>::init(&proof[..]);
     let strategy = SingleStrategy::new(&params);

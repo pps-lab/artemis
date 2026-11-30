@@ -35,6 +35,36 @@ pub struct ParamsIPA<C: CurveAffine> {
     pub(crate) u: C,
 }
 
+impl<C: CurveAffine> ParamsIPA<C> {
+    /// FAKE parameters for memory / time measurements only (`FAKE_SETUP=1`): g_i = (i + 1) * G and
+    /// g_lagrange = g, instead of hashing 2^k points to the curve and the curve iFFT. The bases are
+    /// distinct (the batched-affine MSM needs distinct x-coordinates), so MSM costs are unchanged.
+    /// Proofs made with these parameters do not verify.
+    pub fn new_fake(k: u32) -> Self {
+        assert!(k < 32);
+        let n: u64 = 1 << k;
+        let gen = C::generator().to_curve();
+        let mut g_projective = vec![C::Curve::identity(); n as usize];
+        parallelize(&mut g_projective, move |g, start| {
+            let mut acc = gen * C::Scalar::from(start as u64 + 1);
+            for gi in g.iter_mut() {
+                *gi = acc;
+                acc += gen;
+            }
+        });
+        let mut g = vec![C::identity(); n as usize];
+        parallelize(&mut g, |g, starts| {
+            C::Curve::batch_normalize(&g_projective[starts..(starts + g.len())], g);
+        });
+        drop(g_projective);
+        let g_lagrange = g.clone();
+        let hasher = C::CurveExt::hash_to_curve("Halo2-Parameters");
+        let w = hasher(&[1]).to_affine();
+        let u = hasher(&[2]).to_affine();
+        ParamsIPA { k, n, g, g_lagrange, w, u }
+    }
+}
+
 /// Concrete IPA commitment scheme
 #[derive(Debug)]
 pub struct IPACommitmentScheme<C: CurveAffine> {

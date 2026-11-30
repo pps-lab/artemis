@@ -154,6 +154,10 @@ impl Assembly {
         let mut commitments = Vec::with_capacity(p.columns.len());
         for permutation in &permutations {
             // Compute commitment to permutation polynomial
+            if crate::plonk::fake_setup() {
+                commitments.push(C::identity());
+                continue;
+            }
             commitments.push(
                 params
                     .commit_lagrange(permutation, Blind::default())

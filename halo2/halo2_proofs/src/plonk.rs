@@ -26,6 +26,13 @@ mod circuit;
 mod error;
 mod evaluation;
 mod keygen;
+
+/// `FAKE_SETUP=1`: keygen skips the verifying-key commitments (fixed and permutation columns are
+/// committed as the identity). The proving key is built as usual, so prover memory and time are
+/// unchanged, but proofs do not verify. For memory / time measurements only.
+pub fn fake_setup() -> bool {
+    std::env::var("FAKE_SETUP").map(|v| v == "1").unwrap_or(false)
+}
 mod lookup;
 pub mod permutation;
 mod vanishing;
