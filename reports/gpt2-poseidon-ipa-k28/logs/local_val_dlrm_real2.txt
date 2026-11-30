@@ -1,0 +1,34 @@
+Time elapsed in params construction: 1.683839708s
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Time elapsed in generating vkey: 16.98482375s
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Time elapsed in generating pkey: 4.838695584s
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Time elapsed in filling circuit (MockProver): 35.32090275s
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Proving time: 211.704425917s
+Proof size: 11232 bytes
+Proving time: 211.704425917s
+Verifying time: [687.561ms]
+      271.59 real      1637.20 user        83.05 sys
+         13545226240  maximum resident set size

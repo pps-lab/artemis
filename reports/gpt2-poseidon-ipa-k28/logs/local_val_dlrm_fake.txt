@@ -1,0 +1,29 @@
+FAKE_SETUP: fake params / verifying key; the proof will not verify (memory/time only)
+Time elapsed in params construction: 108.077709ms
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Time elapsed in generating vkey: 3.291811541s
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Time elapsed in generating pkey: 5.857618125s
+Time elapsed in filling circuit (MockProver): 167.917µs
+num_advice_columns = 11
+num_fixed_columns = 10
+num_instance_columns = 1
+num_gates = 8
+num_lookups = 27
+num_permutation_cols = 16
+Proving time: 211.535961125s
+Proof size: 11232 bytes
+Proving time: 211.535961125s
+Verifying time: []
+      221.05 real      1473.68 user        71.59 sys
+         14278033408  maximum resident set size

@@ -22,6 +22,8 @@ struct RowCounter {
   max_fixed: usize,
   max_selector: usize,
   advice_assignments: u64,
+  /// EVAL_VALUES=1: evaluate the advice values like the prover's witness collection does (synthesis timing).
+  eval: bool,
 }
 
 impl Assignment<Fp> for RowCounter {
@@ -36,8 +38,11 @@ impl Assignment<Fp> for RowCounter {
   fn query_instance(&self, _: Column<Instance>, _: usize) -> Result<Value<Fp>, Error> {
     Ok(Value::unknown())
   }
-  fn assign_advice<V, VR, A, AR>(&mut self, _: A, _: Column<Advice>, row: usize, _: V) -> Result<(), Error>
+  fn assign_advice<V, VR, A, AR>(&mut self, _: A, _: Column<Advice>, row: usize, to: V) -> Result<(), Error>
   where V: FnOnce() -> Value<VR>, VR: Into<Assigned<Fp>>, A: FnOnce() -> AR, AR: Into<String> {
+    if self.eval {
+      let _ = to().map(|v| v.into());
+    }
     self.max_advice = self.max_advice.max(row);
     self.advice_assignments += 1;
     Ok(())
@@ -69,7 +74,7 @@ fn main() {
   let circuit = ModelCircuit::<EqAffine>::generate_from_file(&config_fname, &inp_fname, false, 0, k, cols, false, false);
   let mut cs = ConstraintSystem::<Fp>::default();
   let config = <ModelCircuit<EqAffine> as Circuit<Fp>>::configure(&mut cs);
-  let mut rc = RowCounter::default();
+  let mut rc = RowCounter { eval: std::env::var("EVAL_VALUES").is_ok(), ..Default::default() };
   <ModelCircuit<EqAffine> as Circuit<Fp>>::FloorPlanner::synthesize(&mut rc, &circuit, config, cs.constants().clone())
     .expect("synthesize");
   let usable = (1usize << k) - (cs.blinding_factors() + 1);

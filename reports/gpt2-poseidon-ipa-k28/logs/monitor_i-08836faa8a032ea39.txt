@@ -1,0 +1,96 @@
+running | 2026-11-30T11:44:48Z used_gb=14 tc_rss_kb= sched=y oom=0 
+running | 2026-11-30T11:46:50Z used_gb=23 tc_rss_kb= sched=y oom=0 
+running | 2026-11-30T11:48:51Z used_gb=64 tc_rss_kb=43140184 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T11:50:53Z used_gb=90 tc_rss_kb=65649696 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T11:52:54Z used_gb=236 tc_rss_kb=220887468 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T11:54:56Z used_gb=373 tc_rss_kb=367667636 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T11:56:58Z used_gb=622 tc_rss_kb=627499320 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T11:59:00Z used_gb=708 tc_rss_kb=718328200 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:01:02Z used_gb=708 tc_rss_kb=718366936 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:03:04Z used_gb=708 tc_rss_kb=718403208 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:05:06Z used_gb=708 tc_rss_kb=718307884 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:07:08Z used_gb=720 tc_rss_kb=729771780 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:09:10Z used_gb=719 tc_rss_kb=728287784 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:11:14Z used_gb=720 tc_rss_kb=730041936 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:13:16Z used_gb=761 tc_rss_kb=772475396 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:15:17Z used_gb=800 tc_rss_kb=813158180 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:17:19Z used_gb=631 tc_rss_kb=634112476 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:19:21Z used_gb=702 tc_rss_kb=703411796 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:21:22Z used_gb=763 tc_rss_kb=768331836 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:23:24Z used_gb=804 tc_rss_kb=812197300 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:25:26Z used_gb=879 tc_rss_kb=892548060 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:27:28Z used_gb=1103 tc_rss_kb=1127059296 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:29:30Z used_gb=1308 tc_rss_kb=1342031684 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:31:32Z used_gb=2057 tc_rss_kb=2127287744 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:33:34Z used_gb=1049 tc_rss_kb=1073972112 sched=y oom=0 Time elapsed in params construction: 32.371147096s 
+running | 2026-11-30T12:35:36Z used_gb=1051 tc_rss_kb=1069274580 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:37:37Z used_gb=1095 tc_rss_kb=1109292916 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:39:39Z used_gb=1305 tc_rss_kb=1331077268 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:41:41Z used_gb=1533 tc_rss_kb=1571546924 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:43:43Z used_gb=1607 tc_rss_kb=1649156944 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:45:44Z used_gb=1606 tc_rss_kb=1649156944 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:47:46Z used_gb=1605 tc_rss_kb=1649156944 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:49:48Z used_gb=1606 tc_rss_kb=1650046948 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:51:50Z used_gb=1609 tc_rss_kb=1654006100 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:53:51Z used_gb=1609 tc_rss_kb=1654007344 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:55:53Z used_gb=1608 tc_rss_kb=1654008584 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:57:55Z used_gb=1608 tc_rss_kb=1654009824 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T12:59:57Z used_gb=1608 tc_rss_kb=1654011068 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:01:58Z used_gb=1607 tc_rss_kb=1654012308 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:04:00Z used_gb=1607 tc_rss_kb=1654013548 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:06:02Z used_gb=1607 tc_rss_kb=1654014788 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:08:03Z used_gb=1607 tc_rss_kb=1654016028 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:10:05Z used_gb=1607 tc_rss_kb=1654017268 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:12:07Z used_gb=1606 tc_rss_kb=1654018508 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:14:09Z used_gb=1606 tc_rss_kb=1654019752 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:16:11Z used_gb=1606 tc_rss_kb=1654020992 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:18:12Z used_gb=1606 tc_rss_kb=1654022236 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:20:14Z used_gb=1606 tc_rss_kb=1654023472 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:22:16Z used_gb=1606 tc_rss_kb=1654024712 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:24:17Z used_gb=1605 tc_rss_kb=1654025956 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:26:19Z used_gb=1605 tc_rss_kb=1654027196 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:28:20Z used_gb=1605 tc_rss_kb=1654028432 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:30:28Z used_gb=1605 tc_rss_kb=1654029728 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:32:30Z used_gb=1605 tc_rss_kb=1654030968 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:34:31Z used_gb=1605 tc_rss_kb=1654032212 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:36:34Z used_gb=1605 tc_rss_kb=1654033460 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:38:36Z used_gb=1605 tc_rss_kb=1654034700 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:40:38Z used_gb=1604 tc_rss_kb=1654035944 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:42:40Z used_gb=1604 tc_rss_kb=1654037192 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:44:42Z used_gb=1604 tc_rss_kb=1654038432 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:46:44Z used_gb=1604 tc_rss_kb=1654039676 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:48:45Z used_gb=1604 tc_rss_kb=1654040916 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:50:47Z used_gb=1604 tc_rss_kb=1654042156 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:52:49Z used_gb=1604 tc_rss_kb=1654043400 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:54:51Z used_gb=1604 tc_rss_kb=1654044640 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:56:53Z used_gb=1604 tc_rss_kb=1654045880 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T13:58:54Z used_gb=1604 tc_rss_kb=1654047120 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:00:56Z used_gb=1603 tc_rss_kb=1654048360 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:02:58Z used_gb=1603 tc_rss_kb=1654049600 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:04:59Z used_gb=1603 tc_rss_kb=1654050840 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:07:01Z used_gb=1603 tc_rss_kb=1654052080 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:09:03Z used_gb=1603 tc_rss_kb=1654053324 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:11:04Z used_gb=1603 tc_rss_kb=1653767336 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:13:06Z used_gb=1603 tc_rss_kb=1653768728 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:15:08Z used_gb=1603 tc_rss_kb=1653769924 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:17:10Z used_gb=1603 tc_rss_kb=1653769924 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:19:11Z used_gb=1604 tc_rss_kb=1653773104 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:21:13Z used_gb=1603 tc_rss_kb=1653774344 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:23:15Z used_gb=1625 tc_rss_kb=1676986504 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:25:17Z used_gb=1768 tc_rss_kb=1826989472 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:27:18Z used_gb=1802 tc_rss_kb=1861849996 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:29:20Z used_gb=1779 tc_rss_kb=1838436724 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:31:22Z used_gb=1416 tc_rss_kb=1451824368 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:33:24Z used_gb=1456 tc_rss_kb=1496083108 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:35:25Z used_gb=1428 tc_rss_kb=1463554984 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:37:28Z used_gb=1457 tc_rss_kb=1505802292 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:39:29Z used_gb=1280 tc_rss_kb=1308412244 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:41:31Z used_gb=1422 tc_rss_kb=1462998796 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:43:33Z used_gb=1446 tc_rss_kb=1488252288 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:45:35Z used_gb=1470 tc_rss_kb=1508490032 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:47:36Z used_gb=1483 tc_rss_kb=1527836192 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:49:38Z used_gb=1515 tc_rss_kb=1564615856 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:51:40Z used_gb=1526 tc_rss_kb=1575106504 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:53:42Z used_gb=1544 tc_rss_kb=1588915852 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:55:44Z used_gb=1558 tc_rss_kb=1596700828 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 
+running | 2026-11-30T14:57:45Z used_gb=1570 tc_rss_kb=1619966004 sched=y oom=0 Time elapsed in filling circuit (MockProver): 1.488µs 

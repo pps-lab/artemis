@@ -1,0 +1,46 @@
+Running GPT-2 task...
+NUM_RANDOM: num_random 1024 -> 60001
+First poly coeff len: 81285865
+FAKE_SETUP: fake params / verifying key; the proof will not verify (memory/time only)
+Time elapsed in params construction: 32.371147096s
+Phases: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+=== CS_STATS_BEGIN ===
+cs.degree = 6
+num_advice_columns = 20
+num_fixed_columns = 12
+num_instance_columns = 1
+num_gates = 13
+num_lookups = 90
+num_permutation_cols = 25
+total_poly_terms = 55
+=== CS_STATS_END ===
+num tensors: (1135, Some(1135))
+Number of values: 49152
+Cell IDX: 49152
+Number of values: 49152
+Cell IDX: 49152
+final_out_idxes: [0]
+Synthesis time: 866.110368364s
+Time elapsed in generating pkey (FAKE_SETUP, single synthesis): 2724.541181564s
+Time elapsed in generating pkey: 12.368µs
+Time elapsed in filling circuit (MockProver): 1.488µs
+Second poly coeff len: 81285865
+Phases: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+=== CS_STATS_BEGIN ===
+cs.degree = 6
+num_advice_columns = 20
+num_fixed_columns = 12
+num_instance_columns = 1
+num_gates = 13
+num_lookups = 90
+num_permutation_cols = 25
+total_poly_terms = 55
+=== CS_STATS_END ===
+Columns advice: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}
+num tensors: (1135, Some(1135))
+Number of values: 49152
+Cell IDX: 49152
+Number of values: 49152
+Cell IDX: 49152
+final_out_idxes: [0]
+Synthesis time: 6032.707528741s

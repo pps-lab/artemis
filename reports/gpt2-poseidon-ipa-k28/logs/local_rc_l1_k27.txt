@@ -1,0 +1,11 @@
+NUM_RANDOM: num_random 1024 -> 60001
+num_advice_columns = 20
+num_fixed_columns = 12
+num_instance_columns = 1
+num_gates = 13
+num_lookups = 90
+num_permutation_cols = 25
+k=27 usable_rows=134217722 max_advice_row=154682157 max_fixed_row=154682156 max_selector_row=154682156 advice_assignments=909593503 blinding=5 degree=6 fixed_cols=12 synth_time=383.6247885s
+FITS: false
+      384.23 real       319.83 user        38.79 sys
+         11486625792  maximum resident set size
