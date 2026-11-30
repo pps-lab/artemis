@@ -115,14 +115,21 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
     circuit_duration
   );
   
-  let vk = keygen_vk(&params, &circuit).unwrap();
-  let vk_duration = start.elapsed();
-  println!(
-    "Time elapsed in generating vkey: {:?}",
-    vk_duration - circuit_duration
-  );
-
-  let pk = keygen_pk(&params, vk, &circuit).unwrap();
+  // FAKE_SETUP: one synthesis for both keys (keygen_fake) instead of keygen_vk + keygen_pk.
+  let (pk, vk_duration) = if fake {
+    let pk = halo2_proofs::plonk::keygen_fake(&params, &circuit).unwrap();
+    let d = start.elapsed();
+    println!("Time elapsed in generating pkey (FAKE_SETUP, single synthesis): {:?}", d - circuit_duration);
+    (pk, d)
+  } else {
+    let vk = keygen_vk(&params, &circuit).unwrap();
+    let vk_duration = start.elapsed();
+    println!(
+      "Time elapsed in generating vkey: {:?}",
+      vk_duration - circuit_duration
+    );
+    (keygen_pk(&params, vk, &circuit).unwrap(), vk_duration)
+  };
   let pk_duration = start.elapsed();
   println!(
     "Time elapsed in generating pkey: {:?}",

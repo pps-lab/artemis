@@ -242,3 +242,8 @@ impl Assembly {
         &self.mapping
     }
 }
+
+/// `FAKE_SETUP`: a permutation verifying key with identity commitments (memory / time measurements only).
+pub(crate) fn fake_vk<C: CurveAffine>(num_columns: usize) -> VerifyingKey<C> {
+    VerifyingKey { commitments: vec![C::identity(); num_columns] }
+}
