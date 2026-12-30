@@ -45,8 +45,7 @@ BB = os.environ.get("BB", "bb")
 R = 21888242871839275222246405745257275088548364400416034343698204186575808495617
 PACK = 31
 
-# Payload sizes in bytes: tlsn-extension plugins (maxRecvData), GovBind
-# response bodies (ePrint 2026/2206, Table 1), and two scaling points.
+# Payload sizes in bytes: tlsn-extension plugins (maxRecvData).
 SIZES = {
     520: "swissbank",
     2400: "duolingo/spotify",
@@ -54,11 +53,6 @@ SIZES = {
     10000: "discord_dm",
     16384: "uber",
     65536: "idme",
-    85606: "govbind residence city (83.6 KiB)",
-    91546: "govbind tax debt (89.4 KiB)",
-    190259: "govbind traffic penalties (185.8 KiB)",
-    262144: "256 KiB",
-    1048576: "1 MiB",
 }
 
 # row -> (circuit template, artemis link on ProveKit)
@@ -71,8 +65,6 @@ SWEEP_ROWS = {
     "keccak256_bb": ("keccak256_bb", False),
     "blake3": ("blake3", False),
     "blake3_bb": ("blake3_bb", False),
-    "poseidon2_t16": ("poseidon2_t16", False),
-    "poseidon2_native": ("poseidon2_native", False),
     # Poseidon (v1) as in the zkML Poseidon baseline: width 3, rate 2, payload + field blinder.
     "poseidon1": ("poseidon1", False),
     "artemis": ("artemis", True),
@@ -84,24 +76,20 @@ SWEEP_ROWS = {
 }
 LEGO_ROWS = ("lego_estimate", "lego_packed_estimate")
 BACKEND_ROWS = {
-    "provekit": ["nocom", "sha256", "keccak256", "blake3", "poseidon2_t16", "poseidon2_native", "poseidon1", "artemis"],
+    "provekit": ["nocom", "sha256", "keccak256", "blake3", "poseidon1", "artemis"],
     # Barretenberg cannot expose a challenge, so the Artemis row is the
     # (unsound) in-circuit Horner cost estimate; add an `external` opening.
-    "bb": ["nocom", "sha256", "keccak256", "keccak256_bb", "blake3", "blake3_bb", "poseidon2_t16", "poseidon2_native", "poseidon1", "artemis_estimate",
+    "bb": ["nocom", "sha256", "keccak256", "keccak256_bb", "blake3", "blake3_bb", "poseidon1", "artemis_estimate",
            "lego_estimate", "lego_packed_estimate"],
 }
 # Largest payload that fits a 48 GB machine (prover RAM extrapolated from the
 # smaller sizes: ~50 GiB and ~42 GiB at 64 KiB). `--all-sizes` lifts the caps.
-LOCAL_CAP = {("provekit", "keccak256"): 16384, ("bb", "keccak256"): 16384,
-             # Not memory but preprocessing time: ProveKit's single-threaded `prepare` (keygen) grows
-             # superlinearly (SHA-256: 26 s at 4000 B, 96 s at 10000 B on an M5 Pro; >2 h at 64 KiB on
-             # r6i), so 1 MiB would take days. Barretenberg covers SHA-256 above 64 KiB.
-             ("provekit", "sha256"): 65536}
+LOCAL_CAP = {("provekit", "keccak256"): 16384, ("bb", "keccak256"): 16384}
 AGE_ROWS = {
     "provekit": [("age_nocom", False), ("age_sha256", False), ("age_keccak256", False),
-                 ("age_blake3", False), ("age_poseidon2", False), ("age_artemis", True)],
+                 ("age_blake3", False), ("age_artemis", True)],
     "bb": [("age_nocom", False), ("age_sha256", False), ("age_keccak256", False), ("age_keccak256_bb", False),
-           ("age_blake3", False), ("age_blake3_bb", False), ("age_poseidon2", False)],
+           ("age_blake3", False), ("age_blake3_bb", False)],
 }
 
 FIELDS = [
@@ -195,8 +183,6 @@ def age_toml(template):
     if hash_alg(template):
         lines.append(f"blinder = {blinder}")
         lines.append(f"committed_hash = {digest(hash_alg(template), dob + blinder)}")
-    if template == "age_poseidon2":
-        lines.append('blinder = "0x0f1e2d3c4b5a6978"')
     if template == "age_artemis":
         lines.append('mask = "0x0f1e2d3c4b5a6978"')
     lines.append("\n[proof_date]\nyear = 2025\nmonth = 9\nday = 2")
