@@ -1,0 +1,271 @@
+---
+# Combined evaluation: prover time of the zkML application (Nov 2026 rerun, see rerun_plots.yml) and of the
+# TLSNotary application (tlsn-bench) in one table, replacing the zkML-only prover-time figure.
+#
+# TLSNotary: suite `tlsn` (designs/tlsn.yml, AWS). The local Mac run can still be imported with
+# `python3 tlsn-bench/to_doe_suite.py` as the pseudo-suite `tlsn-local_<csv mtime>` (commented out below).
+#
+#   make etl-super config=combined_plots out=../doe-suite-results-super
+#   -> doe-suite-results-super/combined_plots/prover_table/prover_time_table.tex
+$SUITE_ID$:
+  # zkML, small + med (14 Nov 2026)
+  nocom-small: "1794647780"
+  nocom-small-ipa: "1794647819"
+  poly-small: "1794647858"
+  poly-small-ipa: "1794647898"
+  apollo-small: "1794648018"
+  cplink_fast-small: "1794648099"
+  poseidon-small: "1794648139"
+  poseidon-small_ipa: "1794648178"
+  lego-small: "1794648218"
+  # SHA-256 weight commitment (17 Nov 2026, same machine sizes as the other schemes)
+  sha256-small: "1794942409"
+  sha256-small_ipa: "1794942449"
+  sha256-med: "1794942489"
+  sha256-med_ipa: "1794942529"
+  sha256-large: "1794946211"
+  sha256-large_ipa: "1794946251"
+  nocom-med: "1794655517"
+  nocom-med-ipa: "1794653205"
+  poly-med: "1794653595"
+  poly-med-ipa: "1794652844"
+  apollo-med: "1794650747"
+  cplink_fast-med: "1794650707"
+  poseidon-med: "1794650627"
+  poseidon-med_ipa: "1794650667"
+  lego-med: "1794650787"
+  # zkML, large (only poly / lego / cplink_fast / poseidon-diffusion were re-run)
+  nocom-large: "1794942375"
+  nocom-large-ipa: "1794942415"
+  poly-large: "1794665782"
+  poly-large-ipa: "1794665823"
+  lego-large: "1794665863"
+  cplink_fast-large: "1794665663"
+  xlarge-poseidon_kzg: "1794665702"
+  xlarge-poseidon_ipa: "1794665743"
+  # TLSNotary on AWS (designs/tlsn.yml, 17-18 Nov 2026, project suffix NA): r6i.8xlarge; only the sizes in
+  # `tlsn_sizes` below are used
+  tlsn: "1794941917"
+  tlsn-lego: "1794953544"   # LegoSNARK CP_link estimate on Barretenberg, AWS r6i.8xlarge (18 Nov 2026)
+  tlsn-poseidon1: "1794989519"   # Poseidon (v1, noir-lang/poseidon x5_3) on both backends, AWS r6i.8xlarge (18 Nov 2026)
+  # TLSNotary, local run (Apple M5 Pro, 48 GB), imported with tlsn-bench/to_doe_suite.py; replaced by the AWS suites
+  # above (to use it again: uncomment here and under `experiments`, drop `tlsn`/`tlsn-lego` and `tlsn_suite_rows`)
+  # tlsn-local: "1794952892"
+
+$ETL$:
+  prover_table:
+    experiments: &experiments
+      nocom-small: "*"
+      nocom-small-ipa: "*"
+      poly-small: "*"
+      poly-small-ipa: "*"
+      apollo-small: "*"
+      cplink_fast-small: "*"
+      poseidon-small: "*"
+      poseidon-small_ipa: "*"
+      lego-small: "*"
+      sha256-small: "*"
+      sha256-small_ipa: "*"
+      sha256-med: "*"
+      sha256-med_ipa: "*"
+      sha256-large: "*"
+      sha256-large_ipa: "*"
+      nocom-med: "*"
+      nocom-med-ipa: "*"
+      poly-med: "*"
+      poly-med-ipa: "*"
+      apollo-med: "*"
+      cplink_fast-med: "*"
+      poseidon-med: "*"
+      poseidon-med_ipa: "*"
+      lego-med: "*"
+      nocom-large: "*"
+      nocom-large-ipa: "*"
+      poly-large: "*"
+      poly-large-ipa: "*"
+      lego-large: "*"
+      cplink_fast-large: "*"
+      xlarge-poseidon_kzg: "*"
+      xlarge-poseidon_ipa: "*"
+      tlsn: "*"
+      tlsn-lego: "*"
+      tlsn-poseidon1: "*"
+      # tlsn-local: "*"
+    extractors:
+      CsvExtractor: {file_regex: ["^output.csv$"]}        # zkML
+      TlsnCsvExtractor: {file_regex: ["^results.csv$"]}   # TLSNotary (bench.py format)
+      # calibration.csv: SHA-256 calibration runs of suite tlsn, not part of the table
+      IgnoreExtractor: {file_regex: ["stdout.log", "stderr.log", "runtime_info.yaml", "calibration.csv", "lego_layout.json"]}
+    transformers:
+      - name: CombinedProverTimeTransformer
+        zkml_pc_map: {kzg_bls: kzg}   # Poseidon on diffusion runs on BLS12-381, shown in the KZG block
+        tlsn_workload: sweep
+        tlsn_backend_pc: {bb: kzg, provekit: ipa}
+        tlsn_suite_rows: {tlsn-lego: [lego_estimate], tlsn-poseidon1: [poseidon1]}   # LegoSNARK link prover; rebased on the nocom row of `tlsn`
+        tlsn_sizes: [520, 2400, 4000, 10000, 16384, 65536]   # tlsn-extension use cases (tlsn-bench/bench.py SIZES)
+    loaders:
+      CsvSummaryLoader: {skip_empty: True}
+      CombinedProverTableLoader:
+        label: tab:eval:prover
+        tabcolsep_pt: 2.5
+        group_gap_pt: 6
+        transpose: true   # rows: models / payload sizes; columns: schemes per proof-system family
+        caption: >-
+          Prover time in seconds for zkML and TLSNotary, for pairing-based and transparent proof systems. Lunar and LegoSNARK (Lego) require a pairing-based (KZG) proof system.
+        apps: &apps
+          - key: zkml
+            label: "zkML"
+            systems: {kzg: "KZG (Halo2)", ipa: "IPA (Halo2)"}
+            columns:
+              - {key: mnist, label: MNIST, sublabel: 8k}
+              - {key: resnet18, label: R18, sublabel: 280k}
+              - {key: mobilenet, label: Mob., sublabel: 3.5M}
+              - {key: vgg, label: VGG, sublabel: 15M}
+              - {key: diffusion, label: Diff., sublabel: 19.5M}
+              - {key: gpt2, label: GPT-2, sublabel: 81M}
+          - key: tlsn
+            label: "TLSNotary"
+            systems: {kzg: "KZG (Barretenberg UltraHonk)", ipa: "WHIR (ProveKit)"}
+            columns:
+            # use case (tlsn-bench/bench.py SIZE_NAMES), payload size as sublabel like the zkML parameter counts
+              - {key: 520, label: Bank, sublabel: "520\\,B"}
+              - {key: 2400, label: Spotify, sublabel: "2.3\\,KiB"}
+              - {key: 4000, label: Twitter, sublabel: "3.9\\,KiB"}
+              - {key: 10000, label: Discord, sublabel: "9.8\\,KiB"}
+              - {key: 16384, label: Uber, sublabel: "16\\,KiB"}
+              - {key: 65536, label: ID.me, sublabel: "64\\,KiB"}
+        blocks:
+          - {key: kzg, label: "Pairing-based: prover time [s]"}
+          - {key: ipa, label: "Transparent: prover time [s]"}
+        rows: &rows
+          - {key: no_com, label: No Com.}
+          - {key: poly, label: Artemis}
+          - {key: cp_link_lego, label: Lego}
+          - {key: cp_link_fast, label: Lunar}
+          - {key: poseidon, label: Poseidon}
+          - {key: sha256, label: SHA-256}
+        # first match wins; a missing cell without a rule is shown as not run
+        missing: &missing
+          - cpsnark: [cp_link+, cp_link_fast, cp_link_lego]
+            pc_type: [ipa]
+            kind: unsupported
+          - cpsnark: [cp_link+, cp_link_fast, cp_link_lego]
+            app: [tlsn]
+            pc_type: [kzg]
+            kind: not_implemented
+            merge: false   # \bot in every Lunar cell
+          - cpsnark: [sha256]
+            app: [zkml]
+            x: [mobilenet, vgg]
+            kind: not_run
+            note: "SHA-256 runs out of memory on the same machines as the other schemes (MobileNet 512\\,GB, VGG and Diffusion 1\\,TB); GPT-2, 4$\\times$ larger than Diffusion, was therefore not attempted."
+          - cpsnark: [sha256]
+            app: [zkml]
+            pc_type: [ipa]
+            x: [diffusion]
+            kind: not_run
+            note: "SHA-256 runs out of memory on the same machines as the other schemes (MobileNet 512\\,GB, VGG and Diffusion 1\\,TB); GPT-2, 4$\\times$ larger than Diffusion, was therefore not attempted."
+          - cpsnark: [sha256]
+            app: [zkml]
+            pc_type: [kzg]
+            x: [diffusion, gpt2]
+            kind: not_run
+            note: "The circuit needs an FFT domain beyond the $2^{28}$ supported by BN254 (SHA-256: $2^{30}$ for Diffusion, $2^{31}$ for GPT-2; Poseidon: $2^{29}$ for GPT-2)."
+          - cpsnark: [sha256]
+            app: [zkml]
+            x: [gpt2]
+            kind: not_run
+            note: "SHA-256 runs out of memory on the same machines as the other schemes (MobileNet 512\\,GB, VGG and Diffusion 1\\,TB); GPT-2, 4$\\times$ larger than Diffusion, was therefore not attempted."
+          - cpsnark: [poseidon]
+            app: [zkml]
+            pc_type: [kzg]
+            x: [gpt2]
+            kind: not_run
+            note: "The circuit needs an FFT domain beyond the $2^{28}$ supported by BN254 (SHA-256: $2^{30}$ for Diffusion, $2^{31}$ for GPT-2; Poseidon: $2^{29}$ for GPT-2)."
+          - cpsnark: [poseidon]
+            app: [zkml]
+            pc_type: [ipa]
+            x: [gpt2]
+            kind: not_run
+            note: "Poseidon on GPT-2 needs more than the 4\\,TB of memory of the largest instance available to us."
+
+      # Table 1 as multipliers: No Com. in seconds, every other scheme as a multiple of No Com.
+      #   -> prover_table/prover_time_table_rel.tex
+      CombinedProverRelTableLoader:
+        label: tab:eval:prover:rel
+        legend: false      # markers are explained in the caption (as in the paper)
+        footnotes: false
+        tabcolsep_pt: 2.5
+        group_gap_pt: 6
+        transpose: true
+        caption: >-
+          Prover overhead for zkML and TLSNotary, for pairing-based and transparent proof systems: Prover time is reported in seconds for No Com., and for every other scheme as a multiple of No Com. $\bot$: Lunar and LegoSNARK require a pairing-based (KZG) proof system, and Lunar is also incompatible with the multilinear commitments of Barretenberg Ultrahonk; \cpNotRun{}: not run;
+        apps: *apps
+        blocks:
+          - {key: kzg, label: "Pairing-based: prover overhead"}
+          - {key: ipa, label: "Transparent: prover overhead"}
+        rows: *rows
+        missing: *missing
+
+  # Table 2 (tab:results): proof size, verifier time and prover memory of zkML, in the layout of the original
+  # hand-written table (paper figures/evaluation/table.tex)
+  #   -> doe-suite-results-super/combined_plots/results_table/results_table.tex
+  results_table:
+    experiments: *experiments
+    extractors:
+      CsvExtractor: {file_regex: ["^output.csv$"]}
+      RuntimeInfoExtractor: {file_regex: ["^runtime_info.yaml$"]}   # peak memory (/usr/bin/time max_rss)
+      TlsnCsvExtractor: {file_regex: ["^results.csv$"]}
+      IgnoreExtractor: {file_regex: ["stdout.log", "stderr.log", "calibration.csv", "lego_layout.json"]}
+    transformers:   # (not a YAML alias: doe-suite pops `name` from the shared dict)
+      - name: CombinedProverTimeTransformer
+        zkml_pc_map: {kzg_bls: kzg}
+        tlsn_workload: sweep
+        tlsn_backend_pc: {bb: kzg, provekit: ipa}
+        tlsn_suite_rows: {tlsn-lego: [lego_estimate], tlsn-poseidon1: [poseidon1]}
+        tlsn_sizes: [520, 2400, 4000, 10000, 16384, 65536]   # tlsn-extension use cases (tlsn-bench/bench.py SIZES)
+    loaders:
+      CsvSummaryLoader: {skip_empty: True}
+      ResultsMatrixLoader:
+        file_name: results_table
+        label: tab:results
+        sections:
+          - app: zkml
+            label: zkML
+            columns:
+              - {key: mnist, label: MNST}
+              - {key: resnet18, label: R18}
+              - {key: mobilenet, label: Mob}
+              - {key: vgg, label: VGG}
+              - {key: diffusion, label: Diff}
+              - {key: gpt2, label: GPT}
+            blocks:
+              - {key: kzg, label: KZG}
+              - {key: ipa, label: IPA}
+          - app: tlsn
+            label: TLSNotary
+            fmt: {verifier_time_sec: sig}
+            columns:
+              - {key: 520, label: Bank}
+              - {key: 2400, label: Spotify}
+              - {key: 4000, label: Twitter}
+              - {key: 10000, label: Discord}
+              - {key: 16384, label: Uber}
+              - {key: 65536, label: ID.me}
+            blocks:
+              - {key: kzg, label: KZG}
+              - {key: ipa, label: WHIR}
+        rows:
+          - {key: no_com, label: No Com.}
+          - {key: poly, label: Artemis}
+          - {key: cp_link_lego, label: Lego}
+          - {key: cp_link_fast, label: Lunar}
+          - {key: poseidon, label: Poseidon}
+          - {key: sha256, label: SHA-256}
+        metrics:
+          - {key: proof_size_bytes, label: "Proof Size (kB)", scale: 1000, fmt: int}
+          - {key: verifier_time_sec, label: "Verifier Time (ms)", scale: 0.001, fmt: k}
+          - {key: max_rss_bytes, label: "Prover Memory (GB)", scale: 1000000000, fmt: mem}
+        caption: >-
+          Proof size, verifier time, and prover memory for pairing-based and transparent proof systems. zkML (Halo2 with KZG or IPA): \gls{mnist} (MNST), \gls{resnet18} (R18), \gls{mobilenet} (Mob), \gls{vgg} (VGG), \gls{diffusion} (Diff), and \gls{gpt2} (GPT).
+        comment_empty_rows: true   # all-`-` rows (Lego/Lunar where unsupported) are commented out, as in the paper

@@ -1,126 +1,82 @@
 ---
-
+# Nov 2026 rerun of the small + medium models (all 7 models; large tier poly/poly-ipa/lego/cplink_fast/poseidon-diffusion + no_com rerun 17 Nov), incl. LegoSNARK.
 $SUITE_ID$:
-  nocom-small: "1746596630"
-  poly-small: "1746609627"
-  poly-ip-small: "1748596610"
-  poly-ip-small_ipa: "1748517607"
-  poly-small-ipa: "1748252802"
-  nocom-small-ipa: "1748257682"
-  apollo-small: "1748545862"
-  nocom-med: "1746556403"
-  poly-med: "1746609639"
-  poly-ip-med: "1748596620"
-  poly-ip-med_ipa: "1748517602"
-  poly-med-ipa: "1748252748"
-  nocom-med-ipa: "1748257665"
-  apollo-med: "1748545870"
-  nocom-large: "1747133727"
-  poly-large: "1747133715"
-  poly-ip-large: "1748596626"
-  poly-ip-large_ipa: "1748517593"
-  poly-large-ipa: "1748252816"
-  nocom-large-ipa: "1748257674"
-  apollo-large: "1748545880"
-  cplink-small: "1748545816"
-  cplink-med: "1748545807"
-  cplink-large: "1748546060"
-  poseidon-small_ipa: "1748507383"
-  poseidon-small: "1748504139"
-  poseidon-med_ipa: "1748505978"
-  poseidon-med: "1748505016"
-  xlarge-poseidon_ipa: "1748504953"
-  xlarge-poseidon_kzg: "1748511438"
-  cplink_fast-large: "1748779019" #"1748600491"doe-suite-results/cplink_fast-large_
-  cplink_fast-med: "1748784094" #"1748600477"doe-suite-results/cplink_fast-med_
-  cplink_fast-small: "1748779025" #"1748600551"doe-suite-results/cplink_fast-small_
-#  cplink: "1725423229" # "1725379289"
-#  poly-ipa: "1725483589"   # "1725441369" <- the old one
+  nocom-small: "1794647780"
+  nocom-small-ipa: "1794647819"
+  poly-small: "1794647858"
+  poly-small-ipa: "1794647898"
+  poly-ip-small: "1794647938"
+  poly-ip-small_ipa: "1794647978"
+  apollo-small: "1794648018"
+  cplink-small: "1794648059"
+  cplink_fast-small: "1794648099"
+  poseidon-small: "1794648139"
+  poseidon-small_ipa: "1794648178"
+  lego-small: "1794648218"
+  nocom-med: "1794655517"
+  nocom-med-ipa: "1794653205"
+  poly-med: "1794653595"
+  poly-med-ipa: "1794652844"
+  poly-ip-med: "1794655428"
+  poly-ip-med_ipa: "1794652754"
+  apollo-med: "1794650747"
+  cplink-med: "1794650587"
+  cplink_fast-med: "1794650707"
+  poseidon-med: "1794650627"
+  poseidon-med_ipa: "1794650667"
+  lego-med: "1794650787"
+  nocom-large: "1794942375"
+  nocom-large-ipa: "1794942415"
+  poly-large: "1794665782"
+  poly-large-ipa: "1794665823"
+  lego-large: "1794665863"
+  cplink_fast-large: "1794665663"
+  xlarge-poseidon_kzg: "1794665702"
+  xlarge-poseidon_ipa: "1794665743"
 $ETL$:
-  overview:
+  grid:
     experiments:
       nocom-small: "*"
+      nocom-small-ipa: "*"
       poly-small: "*"
+      poly-small-ipa: "*"
       poly-ip-small: "*"
       poly-ip-small_ipa: "*"
-      poly-small-ipa: "*"
-      nocom-small-ipa: "*"
       apollo-small: "*"
+      cplink-small: "*"
+      cplink_fast-small: "*"
+      poseidon-small: "*"
+      poseidon-small_ipa: "*"
+      lego-small: "*"
       nocom-med: "*"
+      nocom-med-ipa: "*"
       poly-med: "*"
+      poly-med-ipa: "*"
       poly-ip-med: "*"
       poly-ip-med_ipa: "*"
-      poly-med-ipa: "*"
-      nocom-med-ipa: "*"
       apollo-med: "*"
-      nocom-large: "*"
-      poly-large: "*"
-      poly-ip-large: "*"
-      poly-ip-large_ipa: "*"
-      poly-large-ipa: "*"
-      nocom-large-ipa: "*"
-      apollo-large: "*"
-      cplink-small: "*"
       cplink-med: "*"
-      cplink-large: "*"
-      poseidon-small_ipa: "*"
-      poseidon-small: "*"
-      poseidon-med_ipa: "*"
-      poseidon-med: "*"
-      xlarge-poseidon_ipa: "*"
-      xlarge-poseidon_kzg: "*"
-      cplink_fast-large: "*"
       cplink_fast-med: "*"
-      cplink_fast-small: "*"
-    extractors:
-      ErrorExpectedFileExtractor: {expected_file: ["output.csv"]}
-      IgnoreExtractor: {file_regex: ["stdout.log", "runtime_info.yaml"]} #, ""
-      CsvExtractor: {file_regex: ["output.csv"]}
-    transformers: []
-    loaders:
-      CsvSummaryLoader: {skip_empty: True}
-
-  grid_kzg:
-    experiments:
-      nocom-small: "*"
-      poly-small: "*"
-      poly-ip-small: "*"
-      poly-ip-small_ipa: "*"
-      poly-small-ipa: "*"
-      nocom-small-ipa: "*"
-      apollo-small: "*"
-      nocom-med: "*"
-      poly-med: "*"
-      poly-ip-med: "*"
-      poly-ip-med_ipa: "*"
-      poly-med-ipa: "*"
-      nocom-med-ipa: "*"
-      apollo-med: "*"
+      poseidon-med: "*"
+      poseidon-med_ipa: "*"
+      lego-med: "*"
       nocom-large: "*"
-      poly-large: "*"
-      poly-ip-large: "*"
-      poly-ip-large_ipa: "*"
-      poly-large-ipa: "*"
       nocom-large-ipa: "*"
-      apollo-large: "*"
-      cplink-small: "*"
-      cplink-med: "*"
-      cplink-large: "*"
-      poseidon-small_ipa: "*"
-      poseidon-small: "*"
-      poseidon-med_ipa: "*"
-      poseidon-med: "*"
-      xlarge-poseidon_ipa: "*"
-      xlarge-poseidon_kzg: "*"
+      poly-large: "*"
+      poly-large-ipa: "*"
+      lego-large: "*"
       cplink_fast-large: "*"
-      cplink_fast-med: "*"
-      cplink_fast-small: "*"
+      xlarge-poseidon_kzg: "*"
+      xlarge-poseidon_ipa: "*"
     extractors:
       CsvExtractor: {file_regex: ["output.csv"]} # with default file_regex
-      IgnoreExtractor: {file_regex: ["stdout.log", "stderr.log"]}
-      YamlExtractor: {file_regex: ["runtime_info.yaml"]}
-      
-    transformers: 
+      IgnoreExtractor: {file_regex: ["stdout.log", "stderr.log", "runtime_info.yaml"]}
+
+    transformers:
+      - name: ConditionalTransformer  # Poseidon on diffusion runs on BLS12-381 (pc_type kzg_bls), plotted in the KZG row
+        col: pc_type
+        dest: pc_type
+        value: {kzg_bls: kzg}
       - name: MergeRowsTransformer
       - name: OsirisPreprocessTransformer
       #- name: ResultFilterTransformer
@@ -128,11 +84,11 @@ $ETL$:
       CsvSummaryLoader: {skip_empty: True}
       OsirisFactorLoader: {}
       LargeTableLoader: {}
-      MyCustomBrokenColumnCrossPlotLoader:
+      MyCustomColumnCrossPlotLoader:
         data_filter:
           allowed:
             model: [mnist, resnet18, dlrm, mobilenet, vgg, diffusion, gpt2]
-            cpsnark: [no_com, poly, pedersen, cp_link+, cp_link_fast, cp_link, poseidon]
+            cpsnark: [no_com, poly, pedersen, cp_link+, cp_link_fast, cp_link, poseidon, cp_link_lego]
             pc_type: [kzg, ipa]
 
         fig_foreach:
@@ -146,9 +102,25 @@ $ETL$:
             value_divider: 60.0
             unit_label: min
 
+          verifier_time:
+            value_cols: [mean(verifier_time_sec)]
+            error_cols: [stddev(verifier_time_sec)]
+            value_divider: 1.0
+            unit_label: sec
+
+          proof_size:
+            value_cols: [proof_size_bytes]
+            value_divider: 1000.0
+            unit_label: kB
+
+          prover_time_abs:
+            value_cols: [prover_time_sec_abs_factor_vs_nocom]
+            value_divider: 60.0
+            unit_label: min
+
         ########## Configure each plot:
         cum_plot_config:
-        - legend_fig: {label: {template: "{cpsnark}"}, kwargs: {loc: "lower left", ncol: 4, bbox_to_anchor: [0.07, -0.2], columnspacing: 3.5,  fancybox: True}}
+        - legend_fig: {label: {template: "{cpsnark}"}, kwargs: {loc: "lower left", ncol: 8, bbox_to_anchor: [0.03, -0.12], columnspacing: 3.5,  fancybox: True}}
         - jp_query: ("$metrics$" != 'verifier_time')
           subplot_grid:
             rows: [pc_type]
@@ -185,7 +157,7 @@ $ETL$:
             bar_foreach:
               cols: [cpsnark]
               label: {template: ""}
-              jp_except: "(cpsnark == 'no_com') || (cpsnark == 'poseidon') || (cpsnark == 'cp_link') || (cpsnark == 'cp_link_fast')"
+              jp_except: "(cpsnark == 'no_com') || (cpsnark == 'poseidon') || (cpsnark == 'cp_link') || (cpsnark == 'cp_link_fast')" #|| (cpsnark == 'cp_link+')"
         - jp_query: (!starts_with("$metrics$", 'prover_time_abs'))
           chart:
             bar_foreach:
@@ -197,6 +169,8 @@ $ETL$:
           # colors from: https://davidmathlogic.com/colorblind/#%23000000-%23E69F00-%2356B4E9-%23009E73-%23F0E442-%230072B2-%23D55E00-%23CC79A7
           - color: "#D8D7D2" # "#000000"
             jp_query: starts_with(cpsnark, 'no_com')
+          - color: "#E69F00" # orange for LegoSNARK CP_link
+            jp_query: starts_with(cpsnark, 'cp_link_lego')
           - color: "#C5DA3F" #"#D55E00"
             jp_query: starts_with(cpsnark, 'cp_link_fast')
           - color: "#009E73" #"#D55E00"
@@ -209,6 +183,8 @@ $ETL$:
             jp_query: starts_with(cpsnark, 'poseidon')
           - color: "#3FA2DA" # "#56B4E9" #
             jp_query: starts_with(cpsnark, 'pedersen')
+          - color: "#CC79A7" # purple/pink for zkfft
+            jp_query: starts_with(cpsnark, 'zkfft')
           - edgecolor: black
             linewidth: 2
             zorder: 10000
@@ -221,6 +197,8 @@ $ETL$:
             poseidon: Poseidon
             pedersen: Artemis (Inner Product)
             cp_link_fast: Lunar (Multi-column)
+            cp_link_lego: LegoSNARK
+            zkfft: zkFFT
 
             mnist: MNIST ~8k
             snet: SNET ~100k
@@ -239,3 +217,5 @@ $ETL$:
 
             proof_size: Proof Size
             prover_time_abs: Proving time difference
+
+
