@@ -4,19 +4,19 @@
 //! LegoSNARK's CP_link links a Pedersen commitment `c_w = r*h_0 + sum_i w_i*h_i` to the
 //! "witness commitment" of a SNARK whose commitment is itself a Pedersen-like (linear)
 //! commitment to the witness. For halo2 + KZG this is exactly the case: the commitment to an
-//! advice column is `sum_j a_j * [L_j(tau)]_1` in the Lagrange basis, i.e. a Pedersen
-//! vector commitment with generators `[L_j(tau)]_1` (KZG commitments in halo2 carry no extra
-//! blinding term; hiding comes from the random blinding rows at the end of each column).
+//! advice column is `sum_j a_j * [L_j(tau)]_1 + r_i * h` in the Lagrange basis (hiding KZG,
+//! see `HidingKZG`, with the column's blind r_i), i.e. a Pedersen vector commitment with
+//! generators `[L_j(tau)]_1` and `h`.
 //!
 //! CP_link is the Kiltz-Wee QA-NIZK for linear subspaces applied to the linear map
 //!
-//!   (c_w, c'_1, ..., c'_ell)^T = M * (r, a_1, ..., a_ell)^T
+//!   (c_w, c'_1, ..., c'_ell)^T = M * (r, a_1, ..., a_ell, r_1, ..., r_ell)^T
 //!
 //! where `a_i` are the full contents (all `n = 2^k` rows) of the `ell` advice columns that hold
-//! the committed weights, `c'_i` their halo2/KZG commitments, and `M` is the `(ell+1) x t`
-//! matrix (t = 1 + ell*n) with
+//! the committed weights, `r_i` their blinds, `c'_i` their halo2/KZG commitments, and `M` is the
+//! `(ell+1) x t` matrix (t = 1 + ell*n + ell) with
 //!   * row 0:   `h_0` under `r`, `h_{idx}` under the cell that holds weight `idx`, 0 elsewhere,
-//!   * row i:   `[L_j(tau)]_1` under cell `j` of column `i`, 0 elsewhere.
+//!   * row i:   `[L_j(tau)]_1` under cell `j` of column `i`, `h` under `r_i`, 0 elsewhere.
 //!
 //! Setup: `k <- Z_p^{ell+1}`, `a <- Z_p`;  `[P]_1 = [M^T k]_1` (t G1 elements),
 //!        `[C]_2 = [a*k]_2` (ell+1 G2 elements), `[a]_2`.
@@ -55,7 +55,8 @@ pub struct LegoCpLinkCrs<E: MultiMillerLoop> {
   /// Pedersen generators for the weight commitment: `h[0]` for the randomness, `h[1 + idx]` for
   /// weight `idx`.
   pub h: Vec<E::G1Affine>,
-  /// `[P]_1 = [M^T k]_1`; `p[0]` belongs to `r`, `p[1 + i*n + j]` to cell `j` of column `i`.
+  /// `[P]_1 = [M^T k]_1`; `p[0]` belongs to `r`, `p[1 + i*n + j]` to cell `j` of column `i`,
+  /// `p[1 + ell*n + i]` to the blind of column `i`.
   pub p: Vec<E::G1Affine>,
   /// `[C_i]_2 = [a k_i]_2` for `i = 0..=ell` (index 0 belongs to the Pedersen commitment).
   pub c: Vec<E::G2Prepared>,
@@ -74,6 +75,7 @@ fn batch_to_affine<E: Engine>(proj: Vec<E::G1>) -> Vec<E::G1Affine> {
 
 /// Generates the CP_link CRS for `ell` advice columns of `params.n()` rows, where the
 /// `num_weights` weights occupy the first `rows_per_col` rows of each column (column-major).
+/// Needs hiding KZG params (the advice commitments' blinding generator h).
 pub fn lego_cplink_setup<E: MultiMillerLoop<G1Affine: SerdeCurveAffine, G2Affine: SerdeCurveAffine> + Debug>(
   params: &ParamsKZG<E>,
   ell: usize,
@@ -86,6 +88,7 @@ pub fn lego_cplink_setup<E: MultiMillerLoop<G1Affine: SerdeCurveAffine, G2Affine
   assert!(rows_per_col * ell >= num_weights, "weights do not fit into {ell} x {rows_per_col} cells");
   let g_lagrange = params.g_lagrange();
   assert_eq!(g_lagrange.len(), n);
+  let kzg_h = params.hiding().expect("CP_link needs hiding KZG params").h;
 
   let timer = Instant::now();
   // Pedersen commitment key for the weights (independent generators).
@@ -99,7 +102,7 @@ pub fn lego_cplink_setup<E: MultiMillerLoop<G1Affine: SerdeCurveAffine, G2Affine
 
   // [P]_1 = [M^T k]_1.
   let timer = Instant::now();
-  let mut p_proj: Vec<E::G1> = Vec::with_capacity(1 + ell * n);
+  let mut p_proj: Vec<E::G1> = Vec::with_capacity(1 + ell * n + ell);
   p_proj.push(h[0] * k[0]);
   p_proj.par_extend((0..ell * n).into_par_iter().map(|t| {
     let i = t / n;
@@ -113,6 +116,7 @@ pub fn lego_cplink_setup<E: MultiMillerLoop<G1Affine: SerdeCurveAffine, G2Affine
     }
     pt
   }));
+  p_proj.extend((0..ell).map(|i| kzg_h * k[i + 1]));
   let p = batch_to_affine::<E>(p_proj);
   println!("CP_link setup: [P]_1 ({} G1 elements) in {:?}", p.len(), timer.elapsed());
 
@@ -132,19 +136,23 @@ pub fn lego_pedersen_commit<E: MultiMillerLoop>(crs: &LegoCpLinkCrs<E>, r: E::Sc
   best_multiexp(&scalars, &crs.h[..scalars.len()])
 }
 
-/// CP_link proof: `pi = [x^T P]_1` with `x = (r, a_1, ..., a_ell)`.
+/// CP_link proof: `pi = [x^T P]_1` with `x = (r, a_1, ..., a_ell, r_1, ..., r_ell)`.
 pub fn lego_cplink_prove<E: MultiMillerLoop>(
   crs: &LegoCpLinkCrs<E>,
   r: E::Scalar,
   advice_cols: &[Polynomial<E::Scalar, LagrangeCoeff>],
+  advice_blinds: &[E::Scalar],
 ) -> E::G1 {
   assert_eq!(advice_cols.len(), crs.ell, "expected {} linked advice columns", crs.ell);
+  assert_eq!(advice_blinds.len(), crs.ell, "expected {} advice blinds", crs.ell);
   let mut pi = crs.p[0] * r;
   for (i, col) in advice_cols.iter().enumerate() {
     assert_eq!(col.len(), crs.n);
     let scalars: Vec<E::Scalar> = col.iter().copied().collect();
     pi += best_multiexp(&scalars, &crs.p[1 + i * crs.n..1 + (i + 1) * crs.n]);
   }
+  let blinds_at = 1 + crs.ell * crs.n;
+  pi += best_multiexp(advice_blinds, &crs.p[blinds_at..blinds_at + crs.ell]);
   pi
 }
 

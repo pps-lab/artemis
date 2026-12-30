@@ -186,12 +186,15 @@ impl<'params, E: MultiMillerLoop + Debug> From<&'params ParamsKZG<E>> for DualMS
     }
 }
 
-/// Two channel MSM accumulator
+/// Two channel MSM accumulator, with a third channel for openings with hiding params
 #[derive(Debug, Clone)]
 pub struct DualMSM<'a, E: Engine> {
     pub(crate) params: &'a ParamsKZG<E>,
     pub(crate) left: MSMKZG<E>,
     pub(crate) right: MSMKZG<E>,
+    /// paired with [γ]G2 of the hiding generator pair (see `HidingKZG`); empty with plain
+    /// params, and then the check is the usual two-pairing one
+    pub(crate) hiding: MSMKZG<E>,
 }
 
 impl<'a, E: MultiMillerLoop + Debug> DualMSM<'a, E> {
@@ -201,6 +204,7 @@ impl<'a, E: MultiMillerLoop + Debug> DualMSM<'a, E> {
             params,
             left: MSMKZG::new(),
             right: MSMKZG::new(),
+            hiding: MSMKZG::new(),
         }
     }
 
@@ -208,32 +212,37 @@ impl<'a, E: MultiMillerLoop + Debug> DualMSM<'a, E> {
     pub fn scale(&mut self, e: E::Scalar) {
         self.left.scale(e);
         self.right.scale(e);
+        self.hiding.scale(e);
     }
 
     /// Add another multiexp into this one
     pub fn add_msm(&mut self, other: Self) {
         self.left.add_msm(&other.left);
         self.right.add_msm(&other.right);
+        self.hiding.add_msm(&other.hiding);
     }
 
-    /// Performs final pairing check with given verifier params and two channel linear combination
+    /// Performs final pairing check with given verifier params and two channel linear combination:
+    /// e(left, [τ]G2) · e(right, −G2) · e(hiding, [γ]G2) = 1, the last term only with hiding
+    /// params (it fails if the params have no hiding generator pair).
     pub fn check(self) -> bool {
         let s_g2_prepared = E::G2Prepared::from(self.params.s_g2);
         let n_g2_prepared = E::G2Prepared::from(-self.params.g2);
 
-        let left = self.left.eval();
-        let right = self.right.eval();
+        let left: E::G1Affine = self.left.eval().into();
+        let right: E::G1Affine = self.right.eval().into();
 
-        let (term_1, term_2) = (
-            (&left.into(), &s_g2_prepared),
-            (&right.into(), &n_g2_prepared),
-        );
-        let terms = &[term_1, term_2];
-
-        bool::from(
-            E::multi_miller_loop(&terms[..])
-                .final_exponentiation()
-                .is_identity(),
-        )
+        if self.hiding.scalars.is_empty() {
+            let terms = &[(&left, &s_g2_prepared), (&right, &n_g2_prepared)];
+            return bool::from(E::multi_miller_loop(&terms[..]).final_exponentiation().is_identity());
+        }
+        let gamma_g2 = match self.params.hiding.as_ref() {
+            Some(hiding) => hiding.gamma_g2,
+            None => return false,
+        };
+        let gamma_g2_prepared = E::G2Prepared::from(gamma_g2);
+        let hiding: E::G1Affine = self.hiding.eval().into();
+        let terms = &[(&left, &s_g2_prepared), (&right, &n_g2_prepared), (&hiding, &gamma_g2_prepared)];
+        bool::from(E::multi_miller_loop(&terms[..]).final_exponentiation().is_identity())
     }
 }

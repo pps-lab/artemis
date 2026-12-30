@@ -115,7 +115,15 @@ where
         Self { params }
     }
 
-    /// Create a multi-opening proof
+    /// Create a multi-opening proof.
+    ///
+    /// Hiding params (see `HidingKZG`; every commitment is `C = [p(τ)]G1 + r·h` with the
+    /// query's blind r): the two SHPLONK commitments get random blinds, h1 = [h(τ)]G1 + s1·h
+    /// and h2 = [q(τ)]G1 + s2·h, and the prover sends π = [B − s2·τ]G1, where B is the
+    /// h-coefficient of the verifier's final linear combination F (the combination of the query
+    /// blinds with the same coefficients as the commitments, −z0·s1 + u·s2). The verifier checks
+    /// e(h2, [τ]G2) · e(F, −G2) · e(π, [γ]G2) = 1 (see `DualMSM::check`). With plain params the
+    /// proof is the usual one.
     fn create_proof<
         'com,
         Ch: EncodedChallenge<E::G1Affine>,
@@ -124,7 +132,7 @@ where
         I,
     >(
         &self,
-        _: R,
+        mut rng: R,
         transcript: &mut T,
         queries: I,
     ) -> io::Result<()>
@@ -132,6 +140,8 @@ where
         I: IntoIterator<Item = ProverQuery<'com, E::G1Affine>> + Clone,
         R: RngCore,
     {
+        let hiding = self.params.hiding().is_some();
+
         // TODO: explore if it is safe to use same challenge
         // for different sets that are already combined with anoter challenge
         let y: ChallengeY<_> = transcript.squeeze_challenge_scalar();
@@ -191,6 +201,19 @@ where
 
         let v: ChallengeV<_> = transcript.squeeze_challenge_scalar();
 
+        // Hiding: sum_j y^j r_ij of the blinds of each rotation set i.
+        let blind_sums: Vec<E::Scalar> = rotation_sets
+            .iter()
+            .map(|rotation_set| {
+                rotation_set
+                    .commitments
+                    .iter()
+                    .zip(powers(*y))
+                    .map(|(commitment, power_of_y)| commitment.commitment.get().blind.0 * power_of_y)
+                    .fold(E::Scalar::ZERO, |acc, x| acc + x)
+            })
+            .collect();
+
         let quotient_polynomials = rotation_sets
             .par_iter()
             .map(quotient_contribution)
@@ -203,7 +226,8 @@ where
             .reduce(|acc, poly| acc + &poly)
             .unwrap();
         
-        let h = self.params.commit(&h_x, Blind::default()).to_affine();
+        let s1 = if hiding { E::Scalar::random(&mut rng) } else { E::Scalar::ZERO };
+        let h = self.params.commit(&h_x, Blind(s1)).to_affine();
         transcript.write_point(h)?;
         let u: ChallengeU<_> = transcript.squeeze_challenge_scalar();
 
@@ -278,8 +302,29 @@ where
             _marker: PhantomData,
         };
 
-        let h = self.params.commit(&h_x, Blind::default()).to_affine();
-        transcript.write_point(h)?;
+        if hiding {
+            let s2 = E::Scalar::random(&mut rng);
+            let h = self.params.commit(&h_x, Blind(s2)).to_affine();
+            transcript.write_point(h)?;
+
+            // h-coefficient of the verifier's F, normalized like the commitments (first rotation
+            // set's z_diff = 1): B = sum_i v^i z_i/z_0diff * blind_sums[i] - z_0 * s1 + u * s2,
+            // with z_0 = Z_T(u) / z_0diff. Then pi = [B - s2 * tau]G1.
+            let mut b = blind_sums
+                .iter()
+                .zip(z_diffs.iter())
+                .zip(powers(*v))
+                .fold(E::Scalar::ZERO, |acc, ((blind_sum, z_i), power_of_v)| {
+                    acc + power_of_v * *z_i * z_0_diff_inv * *blind_sum
+                });
+            b -= zt_eval * z_0_diff_inv * s1;
+            b += *u * s2;
+            let pi = self.params.g[0] * b - self.params.g[1] * s2;
+            transcript.write_point(pi.to_affine())?;
+        } else {
+            let h = self.params.commit(&h_x, Blind::default()).to_affine();
+            transcript.write_point(h)?;
+        }
         Ok(())
     }
 }

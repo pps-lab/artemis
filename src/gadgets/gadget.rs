@@ -65,6 +65,8 @@ pub struct GadgetConfig {
   pub maps: HashMap<GadgetType, Vec<HashMap<i64, i64>>>,
   pub scale_factor: u64,
   pub beta: Challenge,
+  /// Artemis (Horner): the challenge that combines the mask and the weight commitments.
+  pub alpha: Challenge,
   pub shift_min_val: i64, // MUST be divisible by 2 * scale_factor
   pub num_rows: usize,
   pub num_cols: usize,
@@ -72,6 +74,9 @@ pub struct GadgetConfig {
   /// Artemis `poly_merged`: the weights live row-major in the general advice columns (no dedicated
   /// weight columns) and the Horner gate reads them there; `poly_ell` then equals `num_cols`.
   pub poly_merged: bool,
+  /// Artemis (Horner): number of external weight commitments (l in the paper), each with its own group of
+  /// `poly_ell` weight columns; 0 counts as 1.
+  pub poly_commitments: usize,
   pub k: usize,
   pub eta: f64,
   pub min_val: i64,

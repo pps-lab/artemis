@@ -168,7 +168,7 @@ fn create_proof<
 >(
     params: &'params Scheme::ParamsProver,
     polys: Vec<Polynomial<Scheme::Scalar, Coeff>>,
-    poly_coms: Vec<Scheme::Curve>,
+    blinds: Vec<Scheme::Scalar>,
     points: Vec<Scheme::Scalar>,
 ) -> (Vec<u8>, Vec<Scheme::Scalar>)
 where
@@ -177,11 +177,12 @@ where
 
     let mut transcript = T::init(vec![]);
     let evals = polys.iter().zip(points.clone()).map(|(poly, point)| eval_polynomial(poly, point)).collect::<Vec<_>>();
-    let queries = polys.iter().zip(points).map(|(poly, point)| 
+    // The blinds of the commitments (hiding KZG, see `HidingKZG`), which the opening needs.
+    let queries = polys.iter().zip(blinds).zip(points).map(|((poly, blind), point)|
         ProverQuery{
         point, 
         poly, 
-        blind: Blind::default()
+        blind: Blind(blind),
     }).collect::<Vec<_>>();
     
     let prover = P::new(params);
@@ -199,9 +200,13 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
   z_v: Polynomial<E::Scalar, Coeff>,
   z_v_com: E::G2,
   u_com: E::G1,
+  u_blind: E::Scalar,
   //ck: CS2_PP<E>,
   params: ParamsKZG<E>,
-) -> (Vec<Polynomial<<E as Engine>::Scalar, Coeff>>, Vec<<E as Engine>::G1>, Duration, Duration, usize) {
+) -> (Vec<Polynomial<<E as Engine>::Scalar, Coeff>>, Vec<<E as Engine>::G1>, Vec<E::Scalar>, Duration, Duration, usize) {
+  // Hiding KZG (see `HidingKZG`): u_com = Com(u; u_blind), and the commitments to h_j and u'_j get fresh blinds;
+  // the openings use the blinds (z_v is public, blind 0). Returns u'_j, their commitments and blinds.
+  assert!(params.hiding().is_some(), "CP_link2 needs hiding KZG params");
   let cplink2_timer = Instant::now();
   let rng = &mut OsRng;
   let l = thetas.len();
@@ -239,11 +244,13 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
       h
   }).collect::<Vec<_>>();
 
-  let h_coms = hs.iter().map(|h| params.commit_g1(&h)).collect::<Vec<_>>();
+  let h_blinds = hs.iter().map(|_| E::Scalar::random(rng.clone())).collect::<Vec<_>>();
+  let h_coms = hs.iter().zip(&h_blinds).map(|(h, blind)| params.commit(&h, Blind(*blind))).collect::<Vec<_>>();
   let zv_com = params.commit_g1(&z_v);
   // All u_j are the same polynomial u: commit once and reuse the commitment.
   let u_coms = vec![u_com; us.len()];
-  let uprime_coms = uprimes.iter().map(|uprime| params.commit_g1(&uprime).to_affine()).collect::<Vec<_>>();
+  let uprime_blinds = uprimes.iter().map(|_| E::Scalar::random(rng.clone())).collect::<Vec<_>>();
+  let uprime_coms = uprimes.iter().zip(&uprime_blinds).map(|(uprime, blind)| params.commit(&uprime, Blind(*blind)).to_affine()).collect::<Vec<_>>();
   // eval hjs on rho 
   // eval zv on rho
   // eval ujs on rho
@@ -256,11 +263,10 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
   let uprime_evals = uprimes.iter().zip(rho_thetas.clone()).map(|(uprime, rho_theta)| uprime.evaluate(rho_theta)).collect::<Vec<_>>();
   let rho_evals = [h_evals.clone(), vec![zv_eval], u_evals.clone()].concat();
   let polys = [hs.clone(), vec![z_v], us].concat();
+  let poly_blinds = [h_blinds, vec![E::Scalar::ZERO], vec![u_blind; l]].concat();
   let poly_coms = [h_coms, vec![zv_com], u_coms].concat();
   let mut poly_coms_affine =  vec![E::G1Affine::identity(); poly_coms.len()];
   E::G1::batch_normalize(poly_coms.as_slice(), &mut poly_coms_affine);
-
-  let randos = polys.iter().map(|_| E::Scalar::random(rng.clone())).collect::<Vec<_>>();
 
   //Proofs at rho
   let (proof_1, evals_1) = create_proof::<
@@ -268,7 +274,7 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
       ProverSHPLONK<E>, _, 
       Blake2bWrite<_, _, 
       Challenge255<_>>
-  >(&params, polys.clone(), poly_coms_affine.clone(), vec![rho; polys.len()]);
+  >(&params, polys.clone(), poly_blinds, vec![rho; polys.len()]);
 
   //Proofs at rho * theta
   let (proof_2, evals) = create_proof::<
@@ -276,7 +282,7 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
       ProverSHPLONK<E>, _, 
       Blake2bWrite<_, _, 
       Challenge255<_>>
-  >(&params, uprimes.clone(), uprime_coms.clone(), rho_thetas.clone());
+  >(&params, uprimes.clone(), uprime_blinds.clone(), rho_thetas.clone());
   
   let prover_time = cplink2_timer.elapsed();
   println!("CPLINK2: Prover time: {:?}", prover_time);
@@ -319,7 +325,7 @@ pub fn cplink2<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBy
 
   //println!("CPLINK2: Total time: {:?}", cplink2_timer.elapsed());
   let uprime_coms_projective = uprime_coms.iter().map(|uprime_com| uprime_com.to_curve()).collect(); 
-  (uprimes, uprime_coms_projective, prover_time, verifier_time, proof_size)
+  (uprimes, uprime_coms_projective, uprime_blinds, prover_time, verifier_time, proof_size)
 }
 
 pub fn cplink1<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord, G1Affine: SerdeCurveAffine, G2Affine: SerdeCurveAffine> + Debug>(
@@ -502,131 +508,104 @@ pub fn setup<E: Engine<Scalar: WithSmallOrderMulGroup<3>, G1Affine: SerdeCurveAf
     (HH, thetas, zs, z_v, z_last, zhats, z_coms, zhat_coms)
 }
 
-pub fn cplink1_lite<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord, G1Affine: SerdeCurveAffine, G2Affine: SerdeCurveAffine> + Debug> (
+/// One column of Lunar's / Apollo's CP_link_1 ("lite": without Lunar's own randomizers), on hiding KZG
+/// (`HidingKZG`: every commitment is Com(p; r) = [p(tau)]G1 + r h). Statement: the weight commitment
+/// `chat` = Com(u; r_u) and the advice commitment `bigc` = Com(a; r_a). The proof shows that u and a agree on
+/// the rows where Z vanishes: u = q_small Z + uhat and a = q Z + uhat, with cprime = Com(uhat; r'),
+/// d_small = Com(q_small; r_s) and d = Com(q; r_d) for fresh blinds. The two checks chat - cprime = Z d_small and
+/// bigc - cprime = Z d hold up to multiples of h; they are batched with a Fiat-Shamir challenge x, and
+/// pi = [(r_u - r') + x (r_a - r')]G1 - (r_s + x r_d) [Z(tau)]G1 is the h-part:
+///   e(a, G2) e(b, [Z(tau)]G2) e(-pi, [gamma]G2) = 1,  a = chat - cprime + x (bigc - cprime),  b = -(d_small + x d).
+/// cprime, d_small and d are uniform (fresh blinds) and pi is determined by them, so the proof hides u and a.
+#[derive(Clone, Copy, Debug)]
+pub struct CpLink1Proof<E: Engine> {
+  pub cprime: E::G1,
+  pub d_small: E::G1,
+  pub d: E::G1,
+  pub pi: E::G1,
+}
+
+impl<E: Engine> CpLink1Proof<E> {
+  /// Proof elements (G1 points, sent compressed).
+  pub const NUM_POINTS: usize = 4;
+}
+
+/// The batching challenge x of CP_link_1: a hash of the statement and the commitments of the proof.
+fn cplink1_challenge<E: Engine<Scalar: FromUniformBytes<64>>>(chat: &E::G1, bigc: &E::G1, proof: &CpLink1Proof<E>) -> E::Scalar {
+  let mut transcript = Blake2bWrite::<Vec<u8>, E::G1Affine, Challenge255<E::G1Affine>>::init(vec![]);
+  for point in [chat, bigc, &proof.cprime, &proof.d_small, &proof.d] {
+    transcript.common_point(point.to_affine()).unwrap();
+  }
+  *transcript.squeeze_challenge_scalar::<()>()
+}
+
+/// CP_link_1 prover (see [`CpLink1Proof`]). `z_g1` = [Z(tau)]G1 (setup). Needs hiding KZG params.
+pub fn cplink1_lite<E: Engine<Scalar: WithSmallOrderMulGroup<3> + Ord + FromUniformBytes<64>, G1Affine: SerdeCurveAffine, G2Affine: SerdeCurveAffine> + Debug> (
   u: &Polynomial<E::Scalar, Coeff>,
   chat: &E::G1,
+  chat_blind: E::Scalar,
   bigc: &E::G1,
+  bigc_blind: E::Scalar,
   zdiv: &VanishingDivisor<E::Scalar>,
+  z_g1: &E::G1,
   poly: &Polynomial<E::Scalar, Coeff>,
   params: &ParamsKZG<E>,
-  //ck: CS2_PP<E>,
-  HH: &EvaluationDomain<E::Scalar>,
-) -> (
-  E::G1,
-  E::G1,
-  E::G1,
-  E::G1,
-  E::G1,
-  E::G1,
-  E::Scalar,
-  E::Scalar,
-  Duration
-) {
-  // let chat = params.commit_g1(&u);
-  // let bigc = params.commit_g1(&poly);
+) -> (CpLink1Proof<E>, Duration) {
+  assert!(params.hiding().is_some(), "CP_link1 needs hiding KZG params");
   let cplink1_timer = Instant::now();
-  let second_timer = Instant::now();
-  let rng = OsRng;
-  let (uhat, q_small) = {
-      //let (q, r) = uprimes[i].clone().divide_with_q_and_r(&zs[i].clone()).unwrap();
-      println!("U size: {:?}, Poly size {:?}", u.len(), poly.len());
-      //let zeros: usize = u.iter().map(|x| if x.is_zero_vartime() {1} else {0}).sum();
-      //println!("zeros: {:?}", zeros);
-      let (q, r) = zdiv.divmod(u);
-      // u = q * z + r
-      // chat = d_small * z_com + cprime
-      //println!("Diff: {:?}", (q.clone() *z + &r - u).is_zero() );
-      (r, q)
-  };
-  let uhats = second_timer.elapsed();
-  println!("Uhats: {:?}", uhats);
-
-  //println!("Uhat: {:?}", uhat);
-  //println!("Diff: {:?}", poly_divmod(&(uhat.clone() - poly), &z).1.is_zero());
-
-  //let bigqu_timer = Instant::now();
-  //let sum = uhat.clone();
-
-  // let mut vanishing = vec![E::Scalar::ZERO; HH.get_n() as usize + 1];
-  // vanishing[0] = -E::Scalar::ONE;
-  // vanishing[HH.get_n() as usize] = E::Scalar::ONE;
-  //let vanishing_poly = HH.coeff_from_vec(vanishing);
-
+  // u = q_small * z + uhat
+  let (q_small, uhat) = zdiv.divmod(u);
   // poly agrees with uhat on the rows where z vanishes, so the division is exact (checked in debug builds).
   let q = zdiv.div_exact(&(poly.clone() - &uhat));
 
-  let large_q = second_timer.elapsed();
-  println!("Large q: {:?}", large_q - uhats);
-
-  let gamma = E::Scalar::ZERO;
-  let o = E::Scalar::ZERO;
-  let oprime = Polynomial::from_coefficients_vec(vec![E::Scalar::ZERO]);
-
-  let cprime = {
-      //let uhatcom = eval_on_pnt_in_grp::<E::G1, E>(&uhats[i], &ck.pws_g1);
-      let uhatcom = params.commit_g1(&uhat);
-      //let oprimecom = eval_on_pnt_in_grp::<E::G1, E>(&oprimes[i], &ck.pws_rando);
-      let oprimecom = params.commit_g1(&oprime);
-      uhatcom + oprimecom
+  let mut rng = OsRng;
+  let (r_prime, r_small, r_d) = (E::Scalar::random(&mut rng), E::Scalar::random(&mut rng), E::Scalar::random(&mut rng));
+  let mut proof = CpLink1Proof::<E> {
+    cprime: params.commit(&uhat, Blind(r_prime)),
+    d_small: params.commit(&q_small, Blind(r_small)),
+    d: params.commit(&q, Blind(r_d)),
+    pi: E::G1::identity(),
   };
-  
-  let cprimetime = second_timer.elapsed();
-  println!("CPrimetime: {:?}", cprimetime - large_q);
+  let x = cplink1_challenge::<E>(chat, bigc, &proof);
+  proof.pi = params.get_g()[0] * (chat_blind - r_prime + x * (bigc_blind - r_prime)) - *z_g1 * (r_small + x * r_d);
 
-  let d_small = {
-      //let qcom = eval_on_pnt_in_grp::<E::G1, E>(&qs[i], &ck.pws_g1);
-      let qcom = params.commit_g1(&q_small);
-      //let gammacom = eval_on_pnt_in_grp::<E::G1, E>(&Polynomial::from_coefficients_vec(vec![gammas[i]]), &ck.pws_rando);
-      let gammacom = params.commit_g1(&Polynomial::from_coefficients_vec(vec![gamma]));
-      qcom - gammacom
-  };
-
-  let beta = Polynomial::<E::Scalar, Coeff>::zero();
-  //let d = eval_on_pnt_in_grp::<E::G1, E>(&q, &ck.pws_g1) + eval_on_pnt_in_grp::<E::G1, E>(&beta, &ck.pws_rando);
-  let d = params.commit_g1(&q) + params.commit_g1(&beta);
-  //println!("Commitment time: {:?}", commit_timer.elapsed());
-
-  let x = E::Scalar::random(&mut OsRng);
-  let mut osum = Polynomial::<E::Scalar, Coeff>::zero();
-  osum = osum + &(Polynomial::from_coefficients_vec(vec![o]));
-
-  let otilde = Polynomial::zero() - &(beta + &osum);
-  let zz = otilde.evaluate(x);
-  let (w, rem) = (otilde - &Polynomial::from_coefficients_vec(vec![zz])).divide_with_q_and_r(&Polynomial::from_coefficients_vec(vec![-x, E::Scalar::ONE])).unwrap();
-  //let wcom = eval_on_pnt_in_grp::<E::G1, E>(&w, &ck.pws_rando);
-  let wcom = params.commit_g1(&w);
-
-  let rest_time = second_timer.elapsed();
-  println!("Rest time: {:?}", rest_time - cprimetime);
   let proving_time = cplink1_timer.elapsed();
-  println!("CPLINK1: Prover time: {:?}", cplink1_timer.elapsed());
-  (*chat, d_small, cprime, wcom, *bigc, d, x, zz, proving_time)
+  println!("CPLINK1: Prover time: {:?}", proving_time);
+  (proof, proving_time)
 }
 
-pub fn verify1_lite<P: MultiMillerLoop + Debug> (
-  cprime: P::G1,
+/// CP_link_1 verifier (see [`CpLink1Proof`]), timed; panics if the proof does not verify.
+pub fn verify1_lite<P: MultiMillerLoop<Scalar: FromUniformBytes<64>> + Debug> (
+  proof: &CpLink1Proof<P>,
   chat: P::G1,
-  d_small: P::G1,
+  bigc: P::G1,
   params: &ParamsKZG<P>,
   z_com: P::G2,
-  bigc: P::G1,
-  d: P::G1,
 ) -> Duration {
   let verifier_timer = Instant::now();
-  // Check 1 (weight chunk):      e(chat, g2) == e(d_small, z_com) * e(cprime, g2)
-  // Check 2 (advice column):     e(bigc, g2) == e(d, z_com) * e(cprime, g2)
-  // Rewritten as  e(chat - cprime, g2) * e(-d_small, z_com) == 1  (and likewise for check 2) and batched
-  // with a random scalar r into a single 2-pairing multi-Miller loop with one final exponentiation.
-  let r = P::Scalar::random(OsRng);
-  let a = (chat - cprime + (bigc - cprime) * r).to_affine();
-  let b = (-(d_small + d * r)).to_affine();
-  let g2 = P::G2Prepared::from(params.g2());
-  let z_com = P::G2Prepared::from(z_com.to_affine());
-  let ok = P::multi_miller_loop(&[(&a, &g2), (&b, &z_com)]).final_exponentiation() == P::Gt::identity();
-  assert!(ok, "CPLINK1: verification failed");
+  assert!(check1_lite(proof, chat, bigc, params, z_com), "CPLINK1: verification failed");
   let elapsed = verifier_timer.elapsed();
   println!("CPLINK1: Verifier time: {:?}", elapsed);
   elapsed
+}
+
+/// The CP_link_1 check (see [`CpLink1Proof`]): one 3-pairing multi-Miller loop with one final exponentiation.
+pub fn check1_lite<P: MultiMillerLoop<Scalar: FromUniformBytes<64>> + Debug> (
+  proof: &CpLink1Proof<P>,
+  chat: P::G1,
+  bigc: P::G1,
+  params: &ParamsKZG<P>,
+  z_com: P::G2,
+) -> bool {
+  let gamma_g2 = params.hiding().expect("CP_link1 needs hiding KZG params").gamma_g2;
+  let x = cplink1_challenge::<P>(&chat, &bigc, proof);
+  let a = (chat - proof.cprime + (bigc - proof.cprime) * x).to_affine();
+  let b = (-(proof.d_small + proof.d * x)).to_affine();
+  let neg_pi = (-proof.pi).to_affine();
+  let g2 = P::G2Prepared::from(params.g2());
+  let z_com = P::G2Prepared::from(z_com.to_affine());
+  let gamma_g2 = P::G2Prepared::from(gamma_g2);
+  P::multi_miller_loop(&[(&a, &g2), (&b, &z_com), (&neg_pi, &gamma_g2)]).final_exponentiation() == P::Gt::identity()
 }
 
 // Helper function for zkFFT: split vector in half
@@ -1544,6 +1523,72 @@ mod vanishing_divisor_tests {
     check(8, 0, 37, 200);        // deg u < n - 1
     check(8, 0, 37, 20);         // deg u < d: trivial
     check(10, 5, 100, 1024);
+  }
+}
+
+#[cfg(test)]
+mod cplink1_hiding_tests {
+  //! CP_link_1 on hiding KZG: honest proofs verify; another pi, a wrong blind of the advice commitment, or an
+  //! advice column that differs from the weights on a row where Z vanishes is rejected.
+  //!   cargo test --release --lib cplink1_hiding
+  use super::*;
+  use halo2_proofs::poly::kzg::commitment::HidingKZG;
+  use halo2curves::bn256::{Bn256, Fr, G1};
+
+  fn run(tamper: &str) -> bool {
+    let (k, d) = (6u32, 20usize);
+    let n = 1usize << k;
+    let mut params = ParamsKZG::<Bn256>::setup(k, OsRng);
+    params.set_hiding(HidingKZG::setup(OsRng));
+    let hh = EvaluationDomain::<Fr>::new(1, k);
+    let hh_vals: Vec<Fr> = powers(hh.get_omega()).take(n).collect();
+    let z = vanishing_on_set(&hh_vals[..d]);
+    let zdiv = VanishingDivisor::new(k, &z);
+    let (z_g1, z_g2) = (params.commit_g1(&z), params.commit_g2(&z));
+    // The weights sit in the first d rows of the advice column; its other rows hold anything.
+    let weights: Vec<Fr> = (0..d).map(|_| Fr::random(OsRng)).collect();
+    let mut col: Vec<Fr> = (0..n).map(|_| Fr::random(OsRng)).collect();
+    col[..d].copy_from_slice(&weights);
+    if tamper == "column" {
+      col[d / 2] += Fr::ONE;
+    }
+    // u: the weights as a polynomial on H that is not reduced mod Z (as Lunar's u'_j), so q_small != 0.
+    let mut u_vals: Vec<Fr> = (0..n).map(|_| Fr::random(OsRng)).collect();
+    u_vals[..d].copy_from_slice(&weights);
+    let u = hh.lagrange_to_coeff(hh.lagrange_from_vec(u_vals));
+    let a = hh.lagrange_to_coeff(hh.lagrange_from_vec(col));
+    let (r_u, r_a) = (Fr::random(OsRng), Fr::random(OsRng));
+    let (chat, bigc) = (params.commit(&u, Blind(r_u)), params.commit(&a, Blind(r_a)));
+    let r_a_prover = if tamper == "blind" { r_a + Fr::ONE } else { r_a };
+    let (mut proof, _) = cplink1_lite(&u, &chat, r_u, &bigc, r_a_prover, &zdiv, &z_g1, &a, &params);
+    if tamper == "pi" {
+      proof.pi += G1::generator();
+    }
+    check1_lite(&proof, chat, bigc, &params, z_g2)
+  }
+
+  #[test]
+  fn honest() {
+    assert!(run(""));
+  }
+
+  #[test]
+  fn other_pi() {
+    assert!(!run("pi"));
+  }
+
+  #[test]
+  fn wrong_blind() {
+    assert!(!run("blind"));
+  }
+
+  #[test]
+  fn column_differs() {
+    // The exact division asserts in debug builds; in release the quotient is wrong and the check fails.
+    if cfg!(debug_assertions) {
+      return;
+    }
+    assert!(!run("column"));
   }
 }
 

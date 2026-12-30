@@ -11,58 +11,91 @@ use super::gadget::{GadgetConfig, GadgetType};
 
 type PolyConfig = GadgetConfig;
 
-/// Artemis (Horner) in-circuit evaluation of the weight polynomial `p(X) = sum_i w_i X^i` at the
-/// Fiat-Shamir challenge `beta`.
+/// Artemis (Horner): in-circuit evaluation of the masked combination of the committed weights at the
+/// Fiat-Shamir challenges `alpha`, `beta` (paper, Figures 5 and 7):
 ///
-/// Layout: the `ell` weight columns hold the weights row-major (weight `i` sits in column `i % ell`,
-/// row `i / ell`), padded with zeros to a full last row. The accumulator column `acc` holds at row
-/// `r` the evaluation of the tail of the polynomial:
+///   rho = mu + sum_{t=1..l} alpha^t * w_t(beta),     w_t(X) = sum_i w_{t,i} X^i.
 ///
-///   acc_r = sum_j w_{r*ell + j} * beta^j + beta^ell * acc_{r+1},   acc_R = 0,
+/// Columns (`columns_poly`): `l` groups of `m` first-phase weight columns, then the second-phase
+/// accumulator `acc`. Rows:
 ///
-/// so `acc_0 = p(beta)`. The gate reads the weight cells in place (no copy constraints) and the
-/// accumulator at `Rotation::next`; the anchor `acc_R = 0` is copy-constrained to the zero constant.
-/// The region is assigned in every synthesize pass (keygen included) so that the selector exists.
+///   row 0          the mask mu in the first weight column; acc_0 = mu + acc_1 = rho (mask selector)
+///   rows 1..=R     weight i of commitment t in column (t-1)*m + i % m, row 1 + i / m (Horner selector):
+///                  acc_r = sum_t alpha^t * sum_j w_{t, (r-1)*m + j} * beta^j + beta^m * acc_{r+1}
+///   row R + 1      acc_{R+1} = 0 (anchor)
+///
+/// R is the row count of the longest commitment; all other weight cells in rows 1..=R are constrained
+/// to zero, so a commitment cannot hide extra coefficients in the padding.
+///
+/// Zero knowledge needs nothing here: the commitments are hiding (IPA, and the hiding variant of KZG), and the
+/// uniform mask makes rho uniform (`utils/artemis_link.rs`).
+///
+/// The mask is a first-phase cell: it is fixed before alpha and beta. (In the accumulator column, e.g. as
+/// the anchor, the prover could choose it after the challenges and cancel any difference between the
+/// weights and the commitments.) Placing it in a weight column at a row of its own needs no extra advice
+/// column and no extra query: both gates read the weight columns at the current row and `acc` at the
+/// current and the next row.
+///
+/// The gates read the weight cells in place (no copy constraints), so the weights and the accumulator must
+/// start at the same row. The accumulator is assigned in every synthesize pass (keygen included) so that
+/// the selectors exist.
 pub struct Poly5Chip<F: PrimeField> {
   config: Rc<PolyConfig>,
+  alpha: Value<F>,
   beta: Value<F>,
-  coeffs: Vec<F>,
+  /// The committed weight vectors w_1, ..., w_l in natural order, without padding.
+  weights: Vec<Vec<F>>,
+  mask: F,
   _marker: PhantomData<F>,
 }
 
 impl<F: PrimeField> Poly5Chip<F> {
-  /// `coeffs` are the weights in natural order, padded with zeros to a multiple of `poly_ell`.
-  pub fn construct(config: Rc<PolyConfig>, beta: Value<F>, coeffs: Vec<F>) -> Self {
-    Self { config, beta, coeffs, _marker: PhantomData }
+  pub fn construct(config: Rc<PolyConfig>, alpha: Value<F>, beta: Value<F>, weights: Vec<Vec<F>>, mask: F) -> Self {
+    assert_eq!(weights.len(), config.poly_commitments.max(1), "one weight vector per commitment");
+    assert_eq!(config.columns_poly.len(), weights.len() * config.poly_ell + 1, "poly_ell weight columns per commitment and the accumulator");
+    assert!(config.use_selectors, "the Artemis gates need selectors");
+    Self { config, alpha, beta, weights, mask, _marker: PhantomData }
   }
 
   pub fn configure(meta: &mut ConstraintSystem<F>, gadget_config: GadgetConfig) -> GadgetConfig {
     let selector = meta.selector();
+    let mask_selector = meta.selector();
     // poly_merged: the accumulator shares its region with the weights, which are assigned before the
-    // constants, so the zero anchor `acc_R = 0` is enforced by a second selector instead of a copy
+    // constants, so the zero anchor `acc_{R+1} = 0` is enforced by a selector instead of a copy
     // constraint to the zero constant.
     let anchor_selector = if gadget_config.poly_merged { Some(meta.selector()) } else { None };
     let columns = gadget_config.columns_poly.clone();
-    let ell = columns.len() - 1;
-    let acc = columns[ell];
+    let m = gadget_config.poly_ell;
+    let num_commitments = gadget_config.poly_commitments.max(1);
+    assert!(m >= 1 && columns.len() == num_commitments * m + 1);
+    let acc = columns[num_commitments * m];
 
     meta.create_gate("Artemis Horner gate", |meta| {
       let s = meta.query_selector(selector);
+      let s_mask = meta.query_selector(mask_selector);
       let s_anchor = anchor_selector.map(|a| meta.query_selector(a));
+      let alpha: Expression<F> = gadget_config.alpha.expr();
       let beta: Expression<F> = gadget_config.beta.expr();
-      // 1, beta, ..., beta^ell
+      // 1, beta, ..., beta^m
       let mut beta_pows = vec![Expression::Constant(F::ONE)];
-      for _ in 0..ell {
+      for _ in 0..m {
         let last = beta_pows.last().unwrap().clone();
         beta_pows.push(last * beta.clone());
       }
       let out = meta.query_advice(acc, Rotation::cur());
       let next = meta.query_advice(acc, Rotation::next());
-      let mut res = next * beta_pows[ell].clone();
-      for j in 0..ell {
-        res = res + meta.query_advice(columns[j], Rotation::cur()) * beta_pows[j].clone();
+      let mut res = next.clone() * beta_pows[m].clone();
+      let mut alpha_pow = alpha.clone();
+      for t in 0..num_commitments {
+        let mut group = meta.query_advice(columns[t * m], Rotation::cur());
+        for j in 1..m {
+          group = group + meta.query_advice(columns[t * m + j], Rotation::cur()) * beta_pows[j].clone();
+        }
+        res = res + group * alpha_pow.clone();
+        alpha_pow = alpha_pow * alpha.clone();
       }
-      let mut constraints = vec![s * (out.clone() - res)];
+      let mask = meta.query_advice(columns[0], Rotation::cur());
+      let mut constraints = vec![s * (out.clone() - res), s_mask * (out.clone() - mask - next)];
       if let Some(s_anchor) = s_anchor {
         constraints.push(s_anchor * out);
       }
@@ -70,7 +103,7 @@ impl<F: PrimeField> Poly5Chip<F> {
     });
 
     let mut selectors = gadget_config.selectors;
-    let mut poly_selectors = vec![selector];
+    let mut poly_selectors = vec![selector, mask_selector];
     if let Some(a) = anchor_selector {
       poly_selectors.push(a);
     }
@@ -79,82 +112,104 @@ impl<F: PrimeField> Poly5Chip<F> {
     GadgetConfig { selectors, ..gadget_config }
   }
 
-  /// Accumulator values `acc_0..=acc_R` (`acc_R = 0`) for the padded coefficient vector.
-  fn accumulator_values(&self) -> Vec<Value<F>> {
-    let ell = self.config.columns_poly.len() - 1;
-    assert!(ell >= 1 && self.coeffs.len() % ell == 0, "coefficients must be padded to a multiple of poly_ell");
-    let rows = self.coeffs.len() / ell;
-    let beta_pows: Vec<Value<F>> = (0..=ell).map(|i| self.beta.map(|b| b.pow([i as u64]))).collect();
-    let mut vals = vec![Value::known(F::ZERO); rows + 1];
-    for r in (0..rows).rev() {
-      let mut e = vals[r + 1] * beta_pows[ell];
-      for j in 0..ell {
-        e = e + beta_pows[j] * Value::known(self.coeffs[r * ell + j]);
+  /// Number of Horner rows R.
+  fn rows(&self) -> usize {
+    let m = self.config.poly_ell;
+    self.weights.iter().map(|w| (w.len() + m - 1) / m).max().unwrap()
+  }
+
+  /// Assigns the first-phase cells (mask, weights, zero padding) at rows `0..=R` of `region`. Returns the
+  /// weight cells of each commitment, in natural order.
+  pub fn assign_weights(&self, region: &mut Region<'_, F>, zero: &AssignedCell<F, F>) -> Result<Vec<Vec<AssignedCell<F, F>>>, Error> {
+    let m = self.config.poly_ell;
+    let cols = &self.config.columns_poly;
+    let rows = self.rows();
+    region.assign_advice(|| "mask", cols[0], 0, || Value::known(self.mask))?;
+    let mut cells = Vec::with_capacity(self.weights.len());
+    for (t, weights) in self.weights.iter().enumerate() {
+      let mut group = Vec::with_capacity(weights.len());
+      for (i, w) in weights.iter().enumerate() {
+        group.push(region.assign_advice(|| "weight", cols[t * m + i % m], 1 + i / m, || Value::known(*w))?);
       }
-      vals[r] = e;
+      for i in weights.len()..rows * m {
+        let pad = region.assign_advice(|| "padding", cols[t * m + i % m], 1 + i / m, || Value::known(F::ZERO))?;
+        region.constrain_equal(pad.cell(), zero.cell())?;
+      }
+      cells.push(group);
+    }
+    Ok(cells)
+  }
+
+  /// Accumulator values `acc_0..=acc_{R+1}` (`acc_{R+1} = 0`, `acc_0 = rho`).
+  fn accumulator_values(&self) -> Vec<Value<F>> {
+    let m = self.config.poly_ell;
+    let rows = self.rows();
+    let mut vals = vec![Value::known(F::ZERO); rows + 2];
+    // alpha^t * beta^j for column (t-1)*m + j
+    let coeffs: Vec<Value<F>> = (0..self.weights.len() * m)
+      .map(|c| self.alpha.map(|a| a.pow([(c / m) as u64 + 1])) * self.beta.map(|b| b.pow([(c % m) as u64])))
+      .collect();
+    let beta_m = self.beta.map(|b| b.pow([m as u64]));
+    for r in (0..rows).rev() {
+      let mut e = vals[r + 2] * beta_m;
+      for (t, weights) in self.weights.iter().enumerate() {
+        for j in 0..m {
+          if let Some(w) = weights.get(r * m + j) {
+            e = e + coeffs[t * m + j] * Value::known(*w);
+          }
+        }
+      }
+      vals[r + 1] = e;
+    }
+    vals[0] = vals[1] + Value::known(self.mask);
+    // Test aid: POLY_TAMPER=1 perturbs rho = acc_0, which must make the mask gate (MockProver) and the
+    // CP-link check fail.
+    if std::env::var("POLY_TAMPER").map(|v| v == "1").unwrap_or(false) {
+      vals[0] = vals[0].map(|v| v + F::ONE);
     }
     vals
   }
 
-  /// `poly_merged`: assigns the accumulator (rows `0..=R`) inside the region that holds the weights
-  /// row-major in the general advice columns, so the gate reads weights and accumulator at the same
-  /// rows by construction. The anchor `acc_R = 0` is enforced by the anchor selector. Returns the
-  /// cell at row 0 (`p(beta)`).
-  pub fn assign_in_region(&self, region: &mut Region<'_, F>) -> Result<AssignedCell<F, F>, Error> {
+  /// Assigns the accumulator at rows `0..=R+1` of `region` and enables the selectors. Returns the cell at
+  /// row 0 (rho) and the anchor at row R + 1.
+  fn assign_accumulator(&self, region: &mut Region<'_, F>) -> Result<(AssignedCell<F, F>, AssignedCell<F, F>), Error> {
     let cols = &self.config.columns_poly;
     let acc = cols[cols.len() - 1];
-    let mut vals = self.accumulator_values();
-    let rows = vals.len() - 1;
-    // Test aid: POLY_TAMPER=1 perturbs acc_0, which must make the Horner gate (MockProver) and the
-    // CP-link check (acc_0 == p(beta)) fail.
-    if std::env::var("POLY_TAMPER").map(|v| v == "1").unwrap_or(false) {
-      vals[0] = vals[0].map(|v| v + F::ONE);
-    }
     let sels = self.config.selectors.get(&GadgetType::Poly5).unwrap();
-    assert!(sels.len() == 2 && self.config.use_selectors, "poly_merged needs the Horner and anchor selectors");
-    let mut rho = None;
-    for r in 0..rows {
-      sels[0].enable(region, r)?;
-      let cell = region.assign_advice(|| "acc", acc, r, || vals[r])?;
+    let mut cells = vec![];
+    for (r, val) in self.accumulator_values().into_iter().enumerate() {
       if r == 0 {
-        rho = Some(cell);
+        sels[1].enable(region, r)?;
+      } else if r <= self.rows() {
+        sels[0].enable(region, r)?;
+      }
+      let cell = region.assign_advice(|| "acc", acc, r, || val)?;
+      if r == 0 || r == self.rows() + 1 {
+        cells.push(cell);
       }
     }
-    sels[1].enable(region, rows)?;
-    region.assign_advice(|| "acc anchor", acc, rows, || Value::known(F::ZERO))?;
-    Ok(rho.unwrap())
+    let anchor = cells.pop().unwrap();
+    Ok((cells.pop().unwrap(), anchor))
   }
 
-  /// Assigns the accumulator column (rows `0..=R`, with the zero anchor at row `R`) and returns the
-  /// cell at row 0, which holds `p(beta)`.
+  /// `poly_merged`: assigns the accumulator inside the region that holds the weights (row-major in the
+  /// general advice columns), so the gates read weights and accumulator at the same rows by construction.
+  /// The anchor is enforced by the anchor selector. Returns the cell at row 0 (rho).
+  pub fn assign_in_region(&self, region: &mut Region<'_, F>) -> Result<AssignedCell<F, F>, Error> {
+    let (rho, _) = self.assign_accumulator(region)?;
+    self.config.selectors.get(&GadgetType::Poly5).unwrap()[2].enable(region, self.rows() + 1)?;
+    Ok(rho)
+  }
+
+  /// Assigns the accumulator column in a region of its own, with the anchor copy-constrained to `zero`.
+  /// Returns the cell at row 0 (rho).
   pub fn assign(&self, mut layouter: impl Layouter<F>, zero: &AssignedCell<F, F>) -> Result<AssignedCell<F, F>, Error> {
-    let cols = &self.config.columns_poly;
-    let acc = cols[cols.len() - 1];
-    let vals = self.accumulator_values();
-    let rows = vals.len() - 1;
-
-    let selector = if self.config.use_selectors {
-      Some(self.config.selectors.get(&GadgetType::Poly5).unwrap()[0])
-    } else {
-      None
-    };
-
     layouter.assign_region(
       || "Artemis Horner",
       |mut region| {
-        let mut rho = None;
-        for r in 0..rows {
-          if let Some(s) = selector {
-            s.enable(&mut region, r)?;
-          }
-          let cell = region.assign_advice(|| "acc", acc, r, || vals[r])?;
-          if r == 0 {
-            rho = Some(cell);
-          }
-        }
-        let anchor = region.assign_advice(|| "acc anchor", acc, rows, || Value::known(F::ZERO))?;
+        let (rho, anchor) = self.assign_accumulator(&mut region)?;
         region.constrain_equal(anchor.cell(), zero.cell())?;
-        Ok(rho.unwrap())
+        Ok(rho)
       },
     )
   }

@@ -22,7 +22,7 @@ use crate::arithmetic::MULTIEXP_TOTAL_TIME;
 use crate::plonk::{start_measure, stop_measure, log_info};
 use crate::poly::FFT_TOTAL_TIME;
 use crate::{
-    arithmetic::{eval_polynomial, CurveAffine},
+    arithmetic::{eval_polynomial, parallelize, CurveAffine},
     circuit::Value,
     plonk::Assigned,
     poly::{
@@ -64,13 +64,45 @@ impl<F: Copy> ExtraPoint<F> {
 pub enum ExtraProverQuery<'a, F: Field> {
     /// Opens advice column `column` of the first circuit instance at `point`.
     Advice { column: usize, point: ExtraPoint<F> },
-    /// Opens an external polynomial, committed with the proof's params, at `point`. Its length
-    /// must not exceed the params size.
+    /// Opens the combination `sum_i c^i * terms[i]` of external polynomials, each committed with the
+    /// proof's params, at `point`; `c` is the phase challenge with index `combiner` (without effect
+    /// for a single term). The terms may be shorter than the params size, but not longer.
     External {
-        poly: &'a Polynomial<F, Coeff>,
-        blind: Blind<F>,
+        terms: &'a [ExternalTerm<'a, F>],
+        combiner: usize,
         point: ExtraPoint<F>,
     },
+}
+
+/// A committed external polynomial and the blind of its commitment.
+#[derive(Clone, Copy, Debug)]
+pub struct ExternalTerm<'a, F: Field> {
+    /// The polynomial, in coefficient form.
+    pub poly: &'a Polynomial<F, Coeff>,
+    /// The blind of its commitment.
+    pub blind: Blind<F>,
+}
+
+/// `sum_i c^i * terms[i]`, as a polynomial with `n` coefficients, and the blind of its commitment.
+pub fn combine_external_terms<F: Field>(
+    terms: &[ExternalTerm<'_, F>],
+    c: F,
+    n: usize,
+) -> (Polynomial<F, Coeff>, Blind<F>) {
+    let mut values = vec![F::ZERO; n];
+    let mut blind = F::ZERO;
+    let mut power = F::ONE;
+    for term in terms {
+        assert!(term.poly.len() <= n, "external polynomial exceeds the params size");
+        parallelize(&mut values[..term.poly.len()], |chunk, start| {
+            for (value, coeff) in chunk.iter_mut().zip(term.poly[start..].iter()) {
+                *value += power * coeff;
+            }
+        });
+        blind += power * term.blind.0;
+        power *= c;
+    }
+    (Polynomial::from_coefficients_vec(values), Blind(blind))
 }
 
 impl<'a, F: Field> ExtraProverQuery<'a, F> {
@@ -85,7 +117,11 @@ impl<'a, F: Field> ExtraProverQuery<'a, F> {
 /// parameters `params` and the proving key [`ProvingKey`] that was
 /// generated previously for the same circuit. The provided `instances`
 /// are zero-padded internally. `extra_queries` are additional openings
-/// folded into the multi-open argument (see [`ExtraProverQuery`]).
+/// folded into the multi-open argument (see [`ExtraProverQuery`]). The multi-phase
+/// challenges are appended to `phase_challenges`, indexed as in the constraint system.
+///
+/// `transcript` may already have absorbed (or written) statement data; everything
+/// absorbed before this call is bound by all challenges of the proof.
 pub fn create_proof<
     'params,
     Scheme: CommitmentScheme,
@@ -104,6 +140,7 @@ pub fn create_proof<
     advice_lagrange: &mut Vec<Polynomial<Scheme::Scalar, LagrangeCoeff>>,
     advice_blind: &mut Vec<Scheme::Scalar>,
     extra_queries: &[ExtraProverQuery<'_, Scheme::Scalar>],
+    phase_challenges: &mut Vec<Scheme::Scalar>,
 ) -> Result<(), Error>
 where
     Scheme::Scalar: WithSmallOrderMulGroup<3> + FromUniformBytes<64>,
@@ -468,6 +505,7 @@ where
             .collect::<Vec<_>>();
         (advice, challenges)
     };
+    phase_challenges.extend_from_slice(&challenges);
     // Hand the advice columns (and blinds) back to the caller for the CP-SNARK paths without first
     // cloning the whole vector.
     for (poly, blind) in advice[0].advice_polys.iter().zip(advice[0].advice_blinds.iter()) {
@@ -651,10 +689,19 @@ where
         .iter()
         .map(|query| query.point().resolve(&challenges))
         .collect();
-    for (query, point) in extra_queries.iter().zip(extra_points.iter()) {
+    let extra_external: Vec<Option<(Polynomial<Scheme::Scalar, Coeff>, Blind<Scheme::Scalar>)>> = extra_queries
+        .iter()
+        .map(|query| match query {
+            ExtraProverQuery::Advice { .. } => None,
+            ExtraProverQuery::External { terms, combiner, .. } => {
+                Some(combine_external_terms(terms, challenges[*combiner], params.n() as usize))
+            }
+        })
+        .collect();
+    for ((query, point), external) in extra_queries.iter().zip(extra_points.iter()).zip(extra_external.iter()) {
         let poly = match query {
             ExtraProverQuery::Advice { column, .. } => &advice[0].advice_polys[*column],
-            ExtraProverQuery::External { poly, .. } => *poly,
+            ExtraProverQuery::External { .. } => &external.as_ref().unwrap().0,
         };
         transcript.write_scalar(eval_polynomial(poly, *point))?;
     }
@@ -753,17 +800,21 @@ where
             extra_queries
                 .iter()
                 .zip(extra_points.iter())
-                .map(|(query, point)| match query {
+                .zip(extra_external.iter())
+                .map(|((query, point), external)| match query {
                     ExtraProverQuery::Advice { column, .. } => ProverQuery {
                         point: *point,
                         poly: &advice_ref[0].advice_polys[*column],
                         blind: advice_ref[0].advice_blinds[*column],
                     },
-                    ExtraProverQuery::External { poly, blind, .. } => ProverQuery {
-                        point: *point,
-                        poly,
-                        blind: *blind,
-                    },
+                    ExtraProverQuery::External { .. } => {
+                        let (poly, blind) = external.as_ref().unwrap();
+                        ProverQuery {
+                            point: *point,
+                            poly,
+                            blind: *blind,
+                        }
+                    }
                 }),
         );
 

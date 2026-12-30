@@ -60,6 +60,8 @@ where
     where
         I: IntoIterator<Item = VerifierQuery<'com, E::G1Affine, MSMKZG<E>>> + Clone,
     {
+        // Hiding params: the proof has the element pi (see `ProverGWC::create_proof`).
+        let hiding = self.params.hiding().is_some();
         let v: ChallengeV<_> = transcript.squeeze_challenge_scalar();
 
         let commitment_data = construct_intermediate_sets(queries);
@@ -69,6 +71,10 @@ where
             .collect::<Result<Vec<E::G1Affine>, Error>>()?;
 
         let u: ChallengeU<_> = transcript.squeeze_challenge_scalar();
+        if hiding {
+            let pi = transcript.read_point().map_err(|_| Error::SamplingError)?;
+            msm_accumulator.hiding.append_term(E::Scalar::ONE, pi.into());
+        }
 
         let mut commitment_multi = MSMKZG::<E>::new();
         let mut eval_multi = E::Scalar::ZERO;

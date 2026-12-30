@@ -1,4 +1,4 @@
-use super::{construct_intermediate_sets, ChallengeV, Query};
+use super::{construct_intermediate_sets, ChallengeU, ChallengeV, Query};
 use crate::arithmetic::{eval_polynomial, kate_division, powers, CurveAffine};
 use crate::helpers::SerdeCurveAffine;
 use crate::poly::commitment::ParamsProver;
@@ -39,7 +39,14 @@ where
         Self { params }
     }
 
-    /// Create a multi-opening proof
+    /// Create a multi-opening proof.
+    ///
+    /// Hiding params (see `HidingKZG`; every commitment is `C = [p(τ)]G1 + r·h` with the
+    /// query's blind r): each witness gets a random blind, W_i = [w_i(τ)]G1 + s_i·h, and after
+    /// the challenge u the prover sends π = [sum_i u^i (z_i s_i + R_i) − τ sum_i u^i s_i]G1,
+    /// where R_i = sum_j v^j r_ij combines the blinds of the queries at point z_i. The verifier
+    /// checks e(sum_i u^i W_i, [τ]G2) · e(F, −G2) · e(π, [γ]G2) = 1. With plain params the proof
+    /// is the usual one.
     fn create_proof<
         'com,
         Ch: EncodedChallenge<E::G1Affine>,
@@ -48,7 +55,7 @@ where
         I,
     >(
         &self,
-        _: R,
+        mut rng: R,
         transcript: &mut T,
         queries: I,
     ) -> io::Result<()>
@@ -56,8 +63,11 @@ where
         I: IntoIterator<Item = ProverQuery<'com, E::G1Affine>> + Clone,
         R: RngCore,
     {
+        let hiding = self.params.hiding().is_some();
         let v: ChallengeV<_> = transcript.squeeze_challenge_scalar();
         let commitment_data = construct_intermediate_sets(queries);
+        // Hiding: (z_i, s_i, R_i) per point.
+        let mut hiding_terms: Vec<(E::Scalar, E::Scalar, E::Scalar)> = vec![];
 
         for commitment_at_a_point in commitment_data.iter() {
             let z = commitment_at_a_point.point;
@@ -81,12 +91,30 @@ where
                 values: kate_division(&poly_batch.values, z),
                 _marker: PhantomData,
             };
-            let w = self
-                .params
-                .commit(&witness_poly, Blind::default())
-                .to_affine();
+            let s_i = if hiding { E::Scalar::random(&mut rng) } else { E::Scalar::ZERO };
+            let w = self.params.commit(&witness_poly, Blind(s_i)).to_affine();
+            if hiding {
+                let blind_sum = commitment_at_a_point
+                    .queries
+                    .iter()
+                    .zip(powers(*v))
+                    .map(|(query, power_of_v)| query.get_commitment().blind.0 * power_of_v)
+                    .fold(E::Scalar::ZERO, |acc, x| acc + x);
+                hiding_terms.push((z, s_i, blind_sum));
+            }
 
             transcript.write_point(w)?;
+        }
+
+        if hiding {
+            let u: ChallengeU<_> = transcript.squeeze_challenge_scalar();
+            let (mut b, mut s) = (E::Scalar::ZERO, E::Scalar::ZERO);
+            for ((z, s_i, blind_sum), power_of_u) in hiding_terms.into_iter().zip(powers(*u)) {
+                b += power_of_u * (z * s_i + blind_sum);
+                s += power_of_u * s_i;
+            }
+            let pi = self.params.g[0] * b - self.params.g[1] * s;
+            transcript.write_point(pi.to_affine())?;
         }
         Ok(())
     }

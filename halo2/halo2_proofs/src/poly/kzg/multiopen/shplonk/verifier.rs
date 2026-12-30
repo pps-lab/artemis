@@ -64,6 +64,8 @@ where
     where
         I: IntoIterator<Item = VerifierQuery<'com, E::G1Affine, MSMKZG<E>>> + Clone,
     {
+        // Hiding params: the proof has the element pi (see `ProverSHPLONK::create_proof`).
+        let hiding = self.params.hiding().is_some();
         let intermediate_sets = construct_intermediate_sets(queries);
         let (rotation_sets, super_point_set) = (
             intermediate_sets.rotation_sets,
@@ -76,6 +78,11 @@ where
         let h1 = transcript.read_point().map_err(|_| Error::SamplingError)?;
         let u: ChallengeU<_> = transcript.squeeze_challenge_scalar();
         let h2 = transcript.read_point().map_err(|_| Error::SamplingError)?;
+        let pi = if hiding {
+            Some(transcript.read_point().map_err(|_| Error::SamplingError)?)
+        } else {
+            None
+        };
 
         let (mut z_0_diff_inverse, mut z_0) = (E::Scalar::ZERO, E::Scalar::ZERO);
         let (mut outer_msm, mut r_outer_acc) = (PreMSM::<E>::new(), E::Scalar::ZERO);
@@ -140,6 +147,9 @@ where
         msm_accumulator.left.append_term(E::Scalar::ONE, h2.into());
 
         msm_accumulator.right.add_msm(&outer_msm);
+        if let Some(pi) = pi {
+            msm_accumulator.hiding.append_term(E::Scalar::ONE, pi.into());
+        }
 
         Ok(Self::Guard::new(msm_accumulator))
     }

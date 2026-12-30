@@ -60,6 +60,7 @@ use crate::{
     update::UpdateChip,
   },
   utils::{
+    artemis_link,
     helpers::{convert_to_bigint, RAND_START_IDX},
     loader::{load_model_msgpack, ModelMsgpack},
   },
@@ -82,6 +83,9 @@ pub struct ModelCircuit<C: CurveAffine<ScalarExt: PrimeField>> {
   pub bits_per_elem: usize,
   pub inp_idxes: Vec<i64>,
   pub num_random: i64,
+  /// Artemis (Horner): the mask mu of the revealed evaluation. The prover samples it afresh for every proof
+  /// and commits to it (hiding) next to the proof (`utils/artemis_link.rs`).
+  pub mask: C::ScalarExt,
 }
 
 #[derive(Clone, Debug)]
@@ -116,43 +120,93 @@ pub fn set_poly_merged(merged: bool) {
   GADGET_CONFIG.lock().unwrap().poly_merged = merged;
 }
 
+/// Artemis (Horner): number of external weight commitments. Same calling convention as `set_poly_merged`.
+pub fn set_poly_commitments(num_commitments: usize) {
+  assert!(num_commitments >= 1);
+  let mut config = GADGET_CONFIG.lock().unwrap();
+  let horner = config.poly_commit && !config.pedersen && !config.poly_merged;
+  assert!(num_commitments == 1 || horner, "several weight commitments are only supported by the poly scheme");
+  config.poly_commitments = num_commitments;
+}
+
+/// Splits tensors of the given sizes, in order, into `num_groups` contiguous non-empty groups of roughly
+/// equal total size. Returns the group of each tensor.
+fn split_tensors(sizes: &[usize], num_groups: usize) -> Vec<usize> {
+  assert!(num_groups >= 1 && sizes.len() >= num_groups, "cannot split {} tensors into {} commitments", sizes.len(), num_groups);
+  let total: usize = sizes.iter().sum();
+  let (mut group, mut in_group, mut seen) = (0, 0, 0);
+  let mut groups = vec![];
+  for (i, size) in sizes.iter().enumerate() {
+    let groups_left = num_groups - group - 1;
+    let full = seen * num_groups >= (group + 1) * total;
+    if groups_left > 0 && in_group > 0 && (full || sizes.len() - i <= groups_left) {
+      group += 1;
+      in_group = 0;
+    }
+    groups.push(group);
+    in_group += 1;
+    seen += size;
+  }
+  groups
+}
+
+#[test]
+fn split_tensors_is_contiguous_and_balanced() {
+  assert_eq!(split_tensors(&[5, 5, 5], 1), [0, 0, 0]);
+  assert_eq!(split_tensors(&[5, 5, 5], 3), [0, 1, 2]);
+  assert_eq!(split_tensors(&[1, 1, 1, 9, 1, 1], 2), [0, 0, 0, 0, 1, 1]);
+  assert_eq!(split_tensors(&[100, 1, 1], 3), [0, 1, 2]);
+  assert_eq!(split_tensors(&[1, 1, 100], 3), [0, 1, 2]);
+  assert_eq!(split_tensors(&[0, 0, 0, 7], 3), [0, 0, 1, 2]);
+}
+
 impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> ModelCircuit<C> {
-  /// `poly_merged`: one region holding the weights row-major in the general advice columns (padded
-  /// with zeros to a full last row) and, in the accumulator column, the Horner accumulator over them.
-  pub fn assign_tensors_merged(
+  /// Artemis: the tensors behind each external weight commitment (`poly_commitments` contiguous groups in
+  /// tensor order). The weights of a commitment are its tensors' entries, flattened in this order.
+  pub fn commitment_groups(&self, num_commitments: usize) -> Vec<Vec<i64>> {
+    let sizes: Vec<usize> = self.tensors.values().map(|t| t.len()).collect();
+    let mut groups = vec![vec![]; num_commitments.max(1)];
+    for (idx, group) in self.tensors.keys().zip(split_tensors(&sizes, num_commitments.max(1))) {
+      groups[group].push(*idx);
+    }
+    groups
+  }
+
+  /// Artemis: the weight vectors w_1, ..., w_l behind the external commitments.
+  pub fn committed_weights(&self, num_commitments: usize) -> Vec<Vec<C::ScalarExt>> {
+    let groups = self.commitment_groups(num_commitments);
+    groups.iter().map(|group| group.iter().flat_map(|idx| self.tensors[idx].iter().copied()).collect()).collect()
+  }
+
+  /// Artemis (Horner): one region with the mask and the weights of all commitments where the Horner gate
+  /// reads them (see `Poly5Chip`). `poly_merged` puts the accumulator in the same region.
+  pub fn assign_committed_tensors(
     &self,
     mut layouter: impl Layouter<C::ScalarExt>,
-    columns: &Vec<Column<Advice>>,
-    tensors: &BTreeMap<i64, Array<C::ScalarExt, IxDyn>>,
+    gadget_config: &GadgetConfig,
     chip: &Poly5Chip<C::ScalarExt>,
-  ) -> Result<(Vec<AssignedTensor<C::ScalarExt>>, Vec<Rc<AssignedCell<C::ScalarExt, C::ScalarExt>>>, Vec<C::ScalarExt>, AssignedCell<C::ScalarExt, C::ScalarExt>), Error> {
-    let (tensor_map, flat, flat_f, rho) = layouter.assign_region(
-      || "assignment + Artemis Horner",
+    zero: &AssignedCell<C::ScalarExt, C::ScalarExt>,
+  ) -> Result<Vec<AssignedTensor<C::ScalarExt>>, Error> {
+    let cells = layouter.assign_region(
+      || "assignment (Artemis weights)",
       |mut region| {
-        let mut assigned_tensors = BTreeMap::new();
-        let mut cell_idx = 0;
-        let mut big_flat = vec![];
-        let mut flat_f = vec![];
-        for (tensor_idx, tensor) in tensors.iter() {
-          let mut flat = vec![];
-          for val in tensor.iter() {
-            let cell = region.assign_advice(|| "assignment", columns[cell_idx % columns.len()], cell_idx / columns.len(), || Value::known(*val))?;
-            flat.push(Rc::new(cell.clone()));
-            flat_f.push(*val);
-            big_flat.push(Rc::new(cell));
-            cell_idx += 1;
-          }
-          assigned_tensors.insert(*tensor_idx, Array::from_shape_vec(tensor.shape(), flat).unwrap());
+        let cells = chip.assign_weights(&mut region, zero)?;
+        if gadget_config.poly_merged {
+          chip.assign_in_region(&mut region)?;
         }
-        while cell_idx % columns.len() != 0 {
-          region.assign_advice(|| "padding", columns[cell_idx % columns.len()], cell_idx / columns.len(), || Value::known(C::ScalarExt::ZERO))?;
-          cell_idx += 1;
-        }
-        let rho = chip.assign_in_region(&mut region)?;
-        Ok((assigned_tensors, big_flat, flat_f, rho))
+        Ok(cells)
       },
     )?;
-    Ok((self.tensor_map_to_vec(&tensor_map), flat, flat_f, rho))
+    let mut assigned_tensors = BTreeMap::new();
+    for (group, cells) in self.commitment_groups(gadget_config.poly_commitments).iter().zip(cells) {
+      let mut cells = cells.into_iter().map(Rc::new);
+      for idx in group {
+        let tensor = &self.tensors[idx];
+        let flat: Vec<_> = cells.by_ref().take(tensor.len()).collect();
+        assigned_tensors.insert(*idx, Array::from_shape_vec(tensor.shape(), flat).unwrap());
+      }
+    }
+    Ok(self.tensor_map_to_vec(&assigned_tensors))
   }
 
   pub fn assign_tensors_map(
@@ -601,6 +655,7 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> ModelCi
       commit_after: config.commit_after.unwrap_or(vec![]),
       commit_before: config.commit_before.unwrap_or(vec![]),
       num_random: config.num_random.unwrap_or(0),
+      mask: C::ScalarExt::ZERO,
     }
   }
 
@@ -697,11 +752,13 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> Circuit
       // poly_merged: no dedicated weight columns; the general advice columns come first (advice
       // indices 0..num_cols), the Horner accumulator right after them (index num_cols).
       assert!(gadget_config.poly_commit && !gadget_config.pedersen, "poly_merged is the Horner (poly) scheme only");
+      assert!(gadget_config.poly_commitments <= 1, "poly_merged supports one weight commitment");
       assert_eq!(gadget_config.poly_ell, gadget_config.num_cols, "poly_merged: poly_cols must equal the number of advice columns");
       columns = (0..gadget_config.num_cols).map(|_| meta.advice_column_in(FirstPhase)).collect();
       gadget_config.columns_poly = columns.clone();
     } else {
-      gadget_config.columns_poly = (0..gadget_config.poly_ell)
+      // poly_ell columns per external commitment (Artemis Horner; all other schemes have one group).
+      gadget_config.columns_poly = (0..gadget_config.poly_ell * gadget_config.poly_commitments.max(1))
       .map(|_| {
         let col = meta.advice_column();
         println!("Assigned column: {:?}", col);
@@ -717,10 +774,14 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> Circuit
           gadget_config.columns_poly.push(meta.advice_column_in(SecondPhase));
         }
       }
-      let beta = meta.challenge_usable_after(FirstPhase);
+      gadget_config.beta = meta.challenge_usable_after(FirstPhase);
+      assert_eq!(gadget_config.beta.index(), artemis_link::BETA);
+      if !gadget_config.pedersen {
+        gadget_config.alpha = meta.challenge_usable_after(FirstPhase);
+        assert_eq!(gadget_config.alpha.index(), artemis_link::ALPHA);
+      }
       gadget_config.columns_poly.push(meta.advice_column_in(SecondPhase));
 
-      gadget_config.beta = beta;
       //gadget_config.columns_poly.push(meta.advice_column());
       
       // gadget_config.columns_poly_public = (0..gadget_config.poly_ell)
@@ -959,6 +1020,14 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> Circuit
       Value::unknown()
     };
     first_phase = beta.inner.is_none();
+    // Artemis (Horner): the masked evaluation gadget, with the weights of each external commitment.
+    let horner = if config.gadget_config.poly_commit && !config.gadget_config.pedersen {
+      let alpha = layouter.get_challenge(config.gadget_config.alpha);
+      let weights = self.committed_weights(config.gadget_config.poly_commitments);
+      Some(Poly5Chip::<C::ScalarExt>::construct(gadget_rc.clone(), alpha, beta, weights, self.mask))
+    } else {
+      None
+    };
 
     let mut commitments = vec![];
     let (tensors, flat, mut flat_f, constants) = if self.commit_before.len() > 0 {
@@ -1020,32 +1089,26 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> Circuit
 
       // Return the tensors
       (self.tensor_map_to_vec(&tensor_map), vec![], vec![], constants)
-    } else if config.gadget_config.poly_commit && config.gadget_config.poly_merged {
-      // poly_merged: weights row-major in the general advice columns and the Horner accumulator in the
-      // same region (first region of those columns, so it starts at row 0 and acc_0 is opened at omega^0).
-      // Assigned in every pass so the layout is identical; first-phase cells are ignored in phase 2.
-      let ell = config.gadget_config.poly_ell;
-      assert_eq!(ell, config.gadget_config.columns.len());
-      let mut coeffs: Vec<C::ScalarExt> = self.tensors.values().flat_map(|t| t.iter().copied()).collect();
-      while coeffs.len() % ell != 0 {
-        coeffs.push(C::ScalarExt::ZERO);
-      }
-      let chip = Poly5Chip::<C::ScalarExt>::construct(gadget_rc.clone(), beta, coeffs);
-      let (tensors, flat, flat_f, rho) = self
-        .assign_tensors_merged(layouter.namespace(|| "assignment"), &config.gadget_config.columns, &self.tensors, &chip)
+    } else if let (Some(chip), true) = (&horner, first_phase || config.gadget_config.poly_merged) {
+      // Artemis (Horner): mask and weights of each commitment, row-major in its columns. poly_merged: in the
+      // general advice columns, with the accumulator in the same region (the first region of those columns, so
+      // it starts at row 0); assigned in every pass so the layout is identical, first-phase cells are ignored
+      // in phase 2.
+      let zero = constants_base.get(&0).unwrap();
+      let tensors = self
+        .assign_committed_tensors(layouter.namespace(|| "assignment"), &config.gadget_config, chip, zero)
         .unwrap();
-      println!("RHO Circ: {:?}", rho.value());
       let constants = self
         .assign_constants2(layouter.namespace(|| "constants 2"), config.gadget_config.clone(), &constants_base)
         .unwrap();
-      (tensors, flat, flat_f, constants)
+      (tensors, vec![], vec![], constants)
     } else if config.gadget_config.poly_commit && !first_phase {
       // Second phase: the prover ignores first-phase columns, so the weights (and constants, DAG) are
       // not re-assigned; only their values are needed for the accumulator column.
       let flat_f: Vec<C::ScalarExt> = self.tensors.values().flat_map(|t| t.iter().copied()).collect();
       (vec![], vec![], flat_f, HashMap::new())
     } else if config.gadget_config.poly_commit {
-      // Weights row-major in the ell poly columns (what the Horner gate reads in place).
+      // Inner product (pedersen): weights row-major in the ell poly columns (what the gate reads in place).
       let (tensors, flat, flat_f) = self
       .assign_tensors_vec(
         layouter.namespace(|| "assignment"),
@@ -1111,6 +1174,7 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> Circuit
       // With an unknown beta the accumulator values are unknown, but the selectors and copy
       // constraints must exist at keygen, otherwise the gate is never enforced.
       // (poly_merged assigned its accumulator together with the weights above.)
+      // The cell is rho: masked for the Horner schemes, p(beta) for the inner product.
       let rho = if config.gadget_config.poly_merged {
         None
       } else if config.gadget_config.pedersen {
@@ -1118,9 +1182,7 @@ impl<C: CurveAffine<ScalarExt: PrimeField + Ord + FromUniformBytes<64>>> Circuit
           .assign(layouter.namespace(|| "poly commit"), zero, one)
           .unwrap())
       } else {
-        Some(Poly5Chip::<C::ScalarExt>::construct(gadget_rc.clone(), beta, flat_f)
-          .assign(layouter.namespace(|| "poly commit"), zero)
-          .unwrap())
+        Some(horner.unwrap().assign(layouter.namespace(|| "poly commit"), zero).unwrap())
       };
       if let Some(rho) = rho {
         println!("RHO Circ: {:?}", rho.value());

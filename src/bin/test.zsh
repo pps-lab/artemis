@@ -8,7 +8,10 @@ trap "exit" INT TERM
 # arg3: cp_snark = ['no_com', 'poly', 'poly_merged', 'pedersen', 'cp_link', 'cp_link+', 'cp_link_fast', 'poseidon', 'zkfft', 'bary', 'cp_link_lego']
 # arg4: num_runs - int
 # arg5: code directory
+# arg6: number of external weight commitments - int, optional, default 1 (cp_snark = poly only): the tensors are
+#       split over that many commitments, each with its own group of poly_cols weight columns
 # example: ./test.zsh mnist kzg nocom 5 .
+# example (3 commitments): ./test.zsh mnist ipa poly 5 . 3
 # example (zkfft): ./test.zsh mnist ipa zkfft 1 .
 
 name="$1"
@@ -16,6 +19,7 @@ pc_type="$2"
 cp_snark="$3"
 num_runs="$4"
 dir="$5"
+num_commitments="${6:-1}"
 
 # NOTE: no '+nightly' here: the toolchain is pinned by rust-toolchain.toml (nightly-2024-05-09);
 # '+nightly' would pick whatever 'nightly' points to on the machine, which may not build the deps.
@@ -244,4 +248,4 @@ case "$cp_snark" in
         ;;
 esac
 
-$dir/target/release/time_circuit $dir/examples/cifar/$name.msgpack $dir/examples/cifar/$name_ipt\_input.msgpack $pc_type $poly_com $poly_cols $rows $cols $cp_link $pedersen $num_runs $dir $slow $zkfft $bary $lego $merged
+$dir/target/release/time_circuit $dir/examples/cifar/$name.msgpack $dir/examples/cifar/$name_ipt\_input.msgpack $pc_type $poly_com $poly_cols $rows $cols $cp_link $pedersen $num_runs $dir $slow $zkfft $bary $lego $merged $num_commitments

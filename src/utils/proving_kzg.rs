@@ -2,13 +2,13 @@ use core::num;
 use std::{
   cmp::min, fmt::Debug, fs::File, io::{BufReader, Write}, path::{self, Path}, time::{Duration, Instant}
 };
-use crate::utils::helpers::{cplink1, cplink1_lite, cplink2, powers, setup, vanishing_on_set, verify1, verify1_lite, VanishingDivisor};
+use crate::utils::helpers::{cplink1, cplink1_lite, cplink2, powers, setup, vanishing_on_set, verify1, verify1_lite, CpLink1Proof, VanishingDivisor};
 use crate::utils::lego_cplink::{lego_cplink_prove, lego_cplink_setup, lego_cplink_verify, lego_pedersen_commit};
 use bitvec::{domain::Domain, order::verify};
 use ff::{Field, FromUniformBytes, WithSmallOrderMulGroup};
 use group::{Group, GroupEncoding, prime::PrimeCurveAffine};
 use halo2_proofs::{
-  arithmetic::{eval_polynomial, kate_division}, circuit, dev::MockProver, helpers::SerdeCurveAffine, plonk::{create_proof, keygen_pk, keygen_vk, verify_proof, Error, ExtraPoint, ExtraProverQuery, ExtraVerifierQuery, VerifyingKey}, poly::{self, commitment::{Blind, Params, ParamsProver, Prover, Verifier}, kzg::{commitment::{KZGCommitmentScheme, ParamsKZG}, msm::DualMSM, multiopen::{ProverGWC, ProverSHPLONK, VerifierGWC, VerifierSHPLONK}, strategy::{AccumulatorStrategy, SingleStrategy}}, Coeff, EvaluationDomain, LagrangeCoeff, Polynomial, ProverQuery, Rotation, VerificationStrategy, VerifierQuery}, transcript::{
+  arithmetic::{eval_polynomial, kate_division}, circuit, dev::MockProver, helpers::SerdeCurveAffine, plonk::{keygen_pk, keygen_vk, VerifyingKey}, poly::{commitment::{Blind, Params, ParamsProver}, kzg::commitment::{HidingKZG, ParamsKZG}, Coeff, EvaluationDomain, LagrangeCoeff, Polynomial}, transcript::{
     self, Blake2bRead, Blake2bWrite, Challenge255, EncodedChallenge, Transcript, TranscriptRead, TranscriptReadBuffer, TranscriptWrite, TranscriptWriterBuffer
   }, SerdeFormat
 };
@@ -18,7 +18,7 @@ use rand_core::OsRng;
 
 use csv::Writer;
 use rmp_serde::config;
-use crate::{model::{ModelCircuit, GADGET_CONFIG}, utils::helpers::{get_public_values}};
+use crate::{model::{ModelCircuit, GADGET_CONFIG}, utils::{artemis_link::{self, KzgLink, LinkPC, LinkShape, LinkWitness, ProverOutput}, helpers::get_public_values}};
 //use halo2curves::{bn256, ::{EpAffine, Eq}};
 
 pub fn get_kzg_params<E: Engine<G1Affine: SerdeCurveAffine, G2Affine: SerdeCurveAffine> + Debug>(params_dir: &str, degree: u32) -> ParamsKZG<E> {
@@ -44,71 +44,26 @@ pub fn get_kzg_params<E: Engine<G1Affine: SerdeCurveAffine, G2Affine: SerdeCurve
   params
 }
 
+/// The hiding generator pair (h = [gamma]G1, [gamma]G2) of the hiding KZG commitments, stored next to
+/// the params as `hiding.params`: part of the setup like tau, and independent of it, so one pair serves all
+/// sizes. Generated (toxic gamma, like `ParamsKZG::setup`) if missing.
+pub fn get_kzg_hiding<E: Engine<G1Affine: SerdeCurveAffine, G2Affine: SerdeCurveAffine> + Debug>(params_dir: &str) -> HidingKZG<E> {
+  let curve_type = E::type_of();
+  let path = format!("{}_{curve_type}/hiding.params", params_dir);
+  if File::open(&path).is_err() {
+    let hiding = HidingKZG::<E>::setup(OsRng);
+    let mut buf = Vec::new();
+    hiding.write(&mut buf).expect("Failed to write the hiding generators");
+    File::create(&path).and_then(|mut file| file.write_all(&buf)).expect("Failed to write the hiding generators to file");
+  }
+  let mut file = File::open(&path).expect("couldn't load the hiding generators");
+  HidingKZG::<E>::read(&mut file).expect("Failed to read the hiding generators")
+}
+
 pub fn serialize(data: &Vec<u8>, path: &str) -> u64 {
   let mut file = File::create(path).unwrap();
   file.write_all(data).unwrap();
   file.metadata().unwrap().len()
-}
-
-pub fn verify_kzg<
-    E: Engine<
-      G1Affine: SerdeCurveAffine,
-      G2Affine: SerdeCurveAffine,
-      Scalar: FromUniformBytes<64> + Ord + WithSmallOrderMulGroup<3>,
-    > + Debug + MultiMillerLoop
-  >(
-  params: &ParamsKZG<E>,
-  vk: &VerifyingKey<E::G1Affine>,
-  strategy: SingleStrategy<E>,
-  public_vals: &[&[E::Scalar]],
-  mut transcript: Blake2bRead<&[u8], E::G1Affine, Challenge255<E::G1Affine>>,
-  extra_queries: &[ExtraVerifierQuery<'_, E::G1Affine>],
-  extra_evals: &mut Vec<E::Scalar>,
-) {
-  assert!(
-    verify_proof::<
-      KZGCommitmentScheme<E>,
-      VerifierSHPLONK<'_, E>,
-      Challenge255<E::G1Affine>,
-      Blake2bRead<&[u8], E::G1Affine, Challenge255<E::G1Affine>>,
-      halo2_proofs::poly::kzg::strategy::SingleStrategy<'_, E>,
-    >(&params, &vk, strategy, &[&public_vals], &mut transcript, extra_queries, extra_evals)
-    .is_ok(),
-    "proof did not verify"
-  );
-}
-
-/// Index of advice column `col` among the advice commitments in the proof transcript: halo2 commits
-/// phase by phase, and within a phase in column order.
-pub fn advice_transcript_index(phases: &[u8], col: usize) -> usize {
-  let phase = phases[col];
-  phases.iter().enumerate().filter(|(i, p)| **p < phase || (**p == phase && *i < col)).count()
-}
-
-/// Verifies a single-query KZG (GWC) opening proof: `com` opens to `eval` at `point`.
-/// Unlike a bare `Verifier::verify_proof`, this runs the final pairing check (`SingleStrategy`).
-pub fn verify_kzg_opening<
-    E: Engine<
-      G1Affine: SerdeCurveAffine,
-      G2Affine: SerdeCurveAffine,
-      Scalar: FromUniformBytes<64> + Ord + WithSmallOrderMulGroup<3>,
-    > + Debug + MultiMillerLoop
-  >(
-  params: &ParamsKZG<E>,
-  proof: &[u8],
-  com: &E::G1Affine,
-  point: E::Scalar,
-  eval: E::Scalar,
-) -> bool {
-  let verifier = VerifierGWC::new(params);
-  let mut transcript = Blake2bRead::<_, _, Challenge255<_>>::init(proof);
-  let queries = std::iter::once(VerifierQuery::new_commitment(com, point, eval));
-  let strategy = SingleStrategy::new(params);
-  <SingleStrategy<'_, E> as VerificationStrategy<'_, KZGCommitmentScheme<E>, VerifierGWC<'_, E>>>::process(
-    strategy,
-    |msm| verifier.verify_proof(&mut transcript, queries, msm).map_err(|_| Error::Opening),
-  )
-  .is_ok()
 }
 
 pub fn time_circuit_kzg<
@@ -123,7 +78,11 @@ pub fn time_circuit_kzg<
   let start = Instant::now();
 
   let degree = circuit.k as u32;
-  let params = get_kzg_params(format!("{}/params_kzg", directory).as_str(), degree);
+  // Hiding KZG for every scheme (see `HidingKZG`): all commitments, halo2's and those of the CP-SNARKs, are
+  // [p(tau)]G1 + r h, and every opening is hiding. The generator pair is part of the setup (`get_kzg_hiding`).
+  let hiding = get_kzg_hiding::<E>(format!("{}/params_kzg", directory).as_str());
+  let mut params = get_kzg_params(format!("{}/params_kzg", directory).as_str(), degree);
+  params.set_hiding(hiding.clone());
   let circuit_duration = start.elapsed();
   println!(
     "Time elapsed in params construction: {:?}",
@@ -151,15 +110,30 @@ pub fn time_circuit_kzg<
 
   let poly: Polynomial<E::Scalar, Coeff> = Polynomial::from_coefficients_vec(poly_coeff.clone());
 
+  // Artemis: the weight polynomials w_1, ..., w_l behind the external commitments, and the mask mu, which the
+  // circuit holds in a first-phase cell (`Poly5Chip`), fresh for every proof. Zero knowledge: the commitments are
+  // hiding (c = [w(tau)]G1 + r h, `KzgLink::commit`), so c_t and c_mu are uniform, and mu makes rho uniform.
+  // Test aid: POLY_TAMPER=mu commits to another mask than the circuit's, which the verifier must reject.
+  let weight_polys: Vec<Polynomial<E::Scalar, Coeff>> = if commit_poly {
+    let num_commitments = GADGET_CONFIG.lock().unwrap().poly_commitments;
+    circuit.committed_weights(num_commitments).into_iter().map(Polynomial::from_coefficients_vec).collect()
+  } else {
+    vec![]
+  };
+  let mask = E::Scalar::random(rand::thread_rng());
+  let mask_poly = Polynomial::from_coefficients_vec(vec![mask]);
+  circuit.mask = if std::env::var("POLY_TAMPER").map(|v| v == "mu").unwrap_or(false) { mask + E::Scalar::ONE } else { mask };
+
   // SRS for the weight polynomial: the smallest power of two >= its length (the number of weights). The circuit
   // SRS is reused by reference when it is large enough. (The previous rule, 2^(k + ceil(log2 ell)), is only equal
   // to this when the weights fill the poly columns; it oversized the IPA opening, whose cost is linear in the
   // params size, by 16x on mnist and 2x on mobilenet.)
-  let poly_params_big;
+  let mut poly_params_big;
   let poly_params: &ParamsKZG<E> = {
-    let k_weights = (poly.len().max(2) as u64).next_power_of_two().trailing_zeros();
+    let k_weights = (weight_polys.iter().map(|p| p.len()).max().unwrap_or(poly.len()).max(2) as u64).next_power_of_two().trailing_zeros();
     if commit_poly && k_weights > degree {
       poly_params_big = get_kzg_params(format!("{}/params_kzg", directory).as_str(), k_weights);
+      poly_params_big.set_hiding(hiding.clone());
       &poly_params_big
     } else {
       &params
@@ -179,9 +153,6 @@ pub fn time_circuit_kzg<
   
     circuit.beta_pows = beta_pows.clone();
   }
-
-  let rho = poly.evaluate(beta);
-  let blind = Blind::default();
 
   let vk = keygen_vk(&params, &circuit).unwrap();
   let vk_duration = start.elapsed();
@@ -232,72 +203,51 @@ pub fn time_circuit_kzg<
 
   let public_vals_slice = public_vals.iter().map(|x| x.as_slice()).collect::<Vec<_>>();
 
-  // Artemis (`poly`/`pedersen`): the two openings that link the committed weight polynomial p to the circuit
-  // are folded into halo2's batched multi-open argument (SHPLONK) as extra queries:
-  //  (1) p opens to rho at the Fiat-Shamir challenge beta. Folded only when p fits the circuit SRS (the
-  //      quotient would otherwise inherit p's degree); for larger models it stays a standalone GWC opening
-  //      with the weight SRS (below).
+  // Artemis (`poly`/`pedersen`): the external commitment to the weights is the CP-SNARK's input. It is
+  // computed before the proof because the proof's transcript absorbs it before any challenge is drawn
+  // (utils/artemis_link.rs); timed but not counted, like for Apollo/Lunar.
+  // The two openings that link the weight polynomial p to the circuit are:
+  //  (1) p opens to rho at the Fiat-Shamir challenge beta. Folded into halo2's batched multi-open argument
+  //      (SHPLONK) when p fits the circuit SRS (the quotient would otherwise inherit p's degree); for larger
+  //      models a standalone GWC opening with the weight SRS, on the same transcript.
   //  (2) the Poly5/Poly2 accumulator column opens to rho at omega^0 (Horner runs bottom-up, acc_0 = p(beta)).
-  // The verifier reads both evaluations from the transcript and checks that they agree. Compared to two
-  // standalone openings this saves an MSM and an iFFT of size n per opening and two pairing checks.
-  let col_idx = if pedersen { poly_col_len * 2 } else { poly_col_len };
-  let acc_point = ExtraPoint::Fixed(E::Scalar::ONE); // omega^0
-  let beta_challenge = 0usize; // beta is the circuit's only phase challenge
-  let fold_weights = commit_poly && std::ptr::eq(poly_params, &params);
-  let poly_padded: Polynomial<E::Scalar, Coeff> = if fold_weights {
-    let mut values = poly.values.clone();
-    values.resize(params.n() as usize, E::Scalar::ZERO);
-    Polynomial::from_coefficients_vec(values)
-  } else {
-    Polynomial::from_coefficients_vec(vec![])
-  };
-  let extra_queries: Vec<ExtraProverQuery<'_, E::Scalar>> = if commit_poly {
-    assert_eq!(pk.get_vk().cs().num_challenges(), 1, "expected beta to be the only challenge");
-    let mut queries = vec![ExtraProverQuery::Advice { column: col_idx, point: acc_point }];
-    if fold_weights {
-      queries.push(ExtraProverQuery::External { poly: &poly_padded, blind, point: ExtraPoint::Challenge(beta_challenge) });
-    }
-    queries
+  // Folding saves an MSM and an iFFT of size n per opening and two pairing checks.
+  let num_commitments = GADGET_CONFIG.lock().unwrap().poly_commitments.max(1);
+  let masked = !pedersen;
+  let shape = LinkShape { acc_column: if pedersen { poly_col_len * 2 } else { poly_col_len * num_commitments }, num_commitments, masked };
+  let weight_params = if std::ptr::eq(poly_params, &params) { None } else { Some(poly_params) };
+  // The blinds r_t of the hiding commitments.
+  let weight_blinds: Vec<Blind<E::Scalar>> = weight_polys.iter().map(|_| Blind(E::Scalar::random(rand::thread_rng()))).collect();
+  let weight_coms: Vec<_> = if commit_poly {
+    let commit_timer = Instant::now();
+    let coms = weight_polys.iter().zip(&weight_blinds).map(|(poly, blind)| KzgLink::<E>::commit(poly_params, poly, *blind)).collect();
+    println!("Weight commitment time (not counted): {:?}", commit_timer.elapsed());
+    println!("Weight opening {}", if weight_params.is_none() { "folded into the circuit multi-open (k_weights <= k)" } else { "standalone (k_weights > k)" });
+    coms
   } else {
     vec![]
   };
+  println!("Weight commitments: {}, sizes: {:?}, masked: {}", weight_coms.len(), weight_polys.iter().map(|p| p.len()).collect::<Vec<_>>(), masked);
 
-  let proof_duration_start = start.elapsed();
-  let mut transcript = Blake2bWrite::<_, E::G1Affine, Challenge255<_>>::init(vec![]);
-  // Extract advice polys from proof generation
-  let mut advice_lagrange: Vec<Polynomial<E::Scalar, LagrangeCoeff>> = vec![];
-  let mut advice_blind: Vec<E::Scalar> = vec![];
-  create_proof::<
-    KZGCommitmentScheme<E>,
-    ProverSHPLONK<'_, E>,
-    Challenge255<E::G1Affine>,
-    _,
-    Blake2bWrite<Vec<u8>, E::G1Affine, Challenge255<E::G1Affine>>,
-    ModelCircuit<E::G1Affine>,
-  >(
-    &params,
-    &pk,
-    std::slice::from_ref(&circuit),
-    &[public_vals_slice.as_slice()],
-    rng.clone(),
-    &mut transcript,
-    &mut advice_lagrange,
-    &mut advice_blind,
-    &extra_queries,
-  )
-  .unwrap();
-
-  let proof = transcript.finalize();
-  let proof_duration = start.elapsed();
-  let mut proving_time = proof_duration - proof_duration_start;
+  let proof_timer = Instant::now();
+  let (proof, prover_out) = if commit_poly {
+    let witness = LinkWitness { polys: &weight_polys, blinds: &weight_blinds, mask: masked.then_some(&mask_poly) };
+    artemis_link::prove::<KzgLink<E>, _, _>(&params, weight_params, &pk, &circuit, &public_vals_slice, shape, &weight_coms, &witness, rng.clone()).unwrap()
+  } else {
+    let mut transcript = Blake2bWrite::<_, E::G1Affine, Challenge255<_>>::init(vec![]);
+    let out = KzgLink::<E>::create_circuit_proof(&params, &pk, &circuit, &public_vals_slice, rng.clone(), &mut transcript, &[]).unwrap();
+    (transcript.finalize(), out)
+  };
+  let mut proving_time = proof_timer.elapsed();
+  let ProverOutput { advice_lagrange, advice_blind, .. } = prover_out;
+  // Size of a compressed G1 point (proof elements are counted compressed, like the halo2 transcript).
+  let point_len = E::G1Affine::identity().to_bytes().as_ref().len();
   println!("Proving time: {:?}", proving_time);
   let mut proof_size = proof.len();
   println!("Proof size: {}", proof.len());
-  let strategy = SingleStrategy::new(&params);
   let transcript_read: Blake2bRead<&[u8], <E as Engine>::G1Affine, Challenge255<<E as Engine>::G1Affine>> = Blake2bRead::<_, _, Challenge255<_>>::init(&proof[..]);
   let mut proof_transcript = transcript_read.clone();
   let mut verifying_time = vec![Duration::new(0, 0); num_runs];
-  let public_valss: Vec<E::Scalar> = get_public_values();
   // if commit_poly {
   //   public_vals[0][0] = rho;
   // }
@@ -322,7 +272,7 @@ pub fn time_circuit_kzg<
       assert_eq!(advice_lagrange[idx / size][idx % size], *w, "weight {} not found in advice column {} row {}", idx, idx / size, idx % size);
     }
     for i in 0..ell {
-      assert_eq!(params.commit_lagrange(&advice_lagrange[i], Blind::default()), advice_com[i], "advice commitment {} does not match the transcript", i);
+      assert_eq!(params.commit_lagrange(&advice_lagrange[i], Blind(advice_blind[i])), advice_com[i], "advice commitment {} does not match the transcript", i);
     }
 
     let setup_timer = Instant::now();
@@ -337,7 +287,7 @@ pub fn time_circuit_kzg<
     println!("LegoSNARK CP_link weight commitment time (not counted): {:?}", commit_timer.elapsed());
 
     let prove_timer = Instant::now();
-    let pi = lego_cplink_prove::<E>(&crs, r, &advice_lagrange[..ell]).to_affine();
+    let pi = lego_cplink_prove::<E>(&crs, r, &advice_lagrange[..ell], &advice_blind[..ell]).to_affine();
     let prove_time = prove_timer.elapsed();
     println!("LegoSNARK CP_link proof time: {:?}", prove_time);
     proving_time += prove_time;
@@ -374,8 +324,12 @@ pub fn time_circuit_kzg<
       // Divisor-only precomputation for the O(n log n) division (setup, not timed).
       let z_v_div = VanishingDivisor::new(col_size as u32, &z_v);
       let u = HH.lagrange_to_coeff(HH.lagrange_from_vec(poly_coeff.clone()));
-      let u_com = params.commit_g1(&u);
-      let (uprimes, uprime_coms, cp2_prove, cp2_vfy, cp2_proof_size) = cplink2(thetas, HH.clone(), u, z_v.clone(), z_v_com, u_com, params.clone());
+      // The weight commitment (statement, hiding): computed before the proof, not counted.
+      let u_blind = E::Scalar::random(rand::thread_rng());
+      let u_com = params.commit(&u, Blind(u_blind));
+      // [z_v(tau)]G1 for CP_link1's opening element (setup, not timed).
+      let z_v_g1 = params.commit_g1(&z_v);
+      let (uprimes, uprime_coms, uprime_blinds, cp2_prove, cp2_vfy, cp2_proof_size) = cplink2(thetas, HH.clone(), u, z_v.clone(), z_v_com, u_com, u_blind, params.clone());
       proof_size += cp2_proof_size;
       proving_time += cp2_prove;
       for i in 0..num_runs {
@@ -385,15 +339,17 @@ pub fn time_circuit_kzg<
         //let (q, mut uhat) = poly_divmod(poly, &z);   
         let poly_coeff = HH.lagrange_to_coeff(advice_lagrange[i].clone());//polys[i].clone();
 
-       //let chat = E::G1::identity();///advice_com[i];
-        let polycom = params.commit_g1(&poly_coeff);
-        let (chat, d_small, cprime, wcom, bigc, d, x, zz, cplink_time) = cplink1_lite(&uprimes[i], &uprime_coms[i], &polycom, &z_v_div, &poly_coeff, &params, &HH);
+        // The advice commitment the proof links to (statement): the one in the halo2 transcript.
+        let bigc = params.commit(&poly_coeff, Blind(advice_blind[i]));
+        assert_eq!(bigc, advice_com[i], "advice commitment {} does not match the transcript", i);
+        let chat = uprime_coms[i];
+        let (cp1_proof, cplink_time) = cplink1_lite(&uprimes[i], &chat, uprime_blinds[i], &bigc, advice_blind[i], &z_v_div, &z_v_g1, &poly_coeff, &params);
         proving_time += cplink_time;
-        // Proof elements per column (compressed): c', d_small, d. chat (weight commitment) and bigc (advice
-        // commitment) are statement elements; the zeroed ZK elements (wcom, zz) are not sent.
-        proof_size += 3 * cprime.to_affine().to_bytes().as_ref().len();
+        // Proof elements per column (compressed): c', d_small, d and the opening element pi. chat (u'_i's
+        // commitment, from CP_link2) and bigc (advice commitment) are statement elements here.
+        proof_size += CpLink1Proof::<E>::NUM_POINTS * point_len;
         for i in 0..num_runs {
-          verifying_time[i] += verify1_lite(cprime, chat, d_small, &params, z_v_com, bigc, d);
+          verifying_time[i] += verify1_lite(&cp1_proof, chat, bigc, &params, z_v_com);
         }
       }
       // let (chats, ds, cprimes, wcom, bigc, d, x, zz, cp1_prove) = cplink1(uprimes, zs, zhats, u, params.clone(), z_last, HH);
@@ -428,7 +384,11 @@ pub fn time_circuit_kzg<
       }).collect::<Vec<_>>();
 
       let uhats: Vec<_> = polys_lagrange.iter().map(|poly| z_div.divmod(&domain.lagrange_to_coeff(poly.clone())).1).collect();
-      let chats: Vec<_> = uhats.iter().map(|uhat| params.commit_g1(&uhat)).collect();
+      // The weight commitments (statement, hiding): computed before the proof, not counted.
+      let chat_blinds: Vec<E::Scalar> = uhats.iter().map(|_| E::Scalar::random(rand::thread_rng())).collect();
+      let chats: Vec<_> = uhats.iter().zip(&chat_blinds).map(|(uhat, blind)| params.commit(&uhat, Blind(*blind))).collect();
+      // [z(tau)]G1 for CP_link1's opening element (setup, not timed).
+      let z_g1 = params.commit_g1(&z);
       for i in 0..polys_lagrange.len() {
         //let (q, mut uhat) = poly_divmod(poly, &z);   
         let poly_coeff = domain.lagrange_to_coeff(advice_lagrange[i].clone());//polys[i].clone();
@@ -436,15 +396,16 @@ pub fn time_circuit_kzg<
        //let chat = E::G1::identity();///advice_com[i];
         // The advice commitment the proof links to is the one in the halo2 transcript (first-phase
         // columns 0..poly_col_len come first in the transcript).
-        let polycom = advice_com[i];
-        debug_assert_eq!(params.commit_g1(&poly_coeff), polycom);
-        let (chat, d_small, cprime, wcom, bigc, d, x, zz, cplink_time) = cplink1_lite(&uhats[i], &chats[i], &polycom, &z_div, &poly_coeff, &params, &domain);
+        let bigc = advice_com[i];
+        debug_assert_eq!(params.commit(&poly_coeff, Blind(advice_blind[i])), bigc);
+        let chat = chats[i];
+        let (cp1_proof, cplink_time) = cplink1_lite(&uhats[i], &chat, chat_blinds[i], &bigc, advice_blind[i], &z_div, &z_g1, &poly_coeff, &params);
         proving_time += cplink_time;
-        // Proof elements per column (compressed): c', d_small, d. chat (weight commitment) and bigc (advice
-        // commitment) are statement elements; the zeroed ZK elements (wcom, zz) are not sent.
-        proof_size += 3 * cprime.to_affine().to_bytes().as_ref().len();
+        // Proof elements per column (compressed): c', d_small, d and the opening element pi. chat (weight
+        // commitment) and bigc (advice commitment) are statement elements.
+        proof_size += CpLink1Proof::<E>::NUM_POINTS * point_len;
         for i in 0..num_runs {
-          verifying_time[i] += verify1_lite(cprime, chat, d_small, &params, z_com, bigc, d);
+          verifying_time[i] += verify1_lite(&cp1_proof, chat, bigc, &params, z_com);
         }
       }
     } else {
@@ -472,6 +433,8 @@ pub fn time_circuit_kzg<
 
       let z_v_com = params.commit_g2(&z_v);
       let z_v_div = VanishingDivisor::new(col_size as u32, &z_v);
+      // [z_v(tau)]G1 for CP_link1's opening element (setup, not timed).
+      let z_v_g1 = params.commit_g1(&z_v);
       println!("poly_cols {:?}, chunks per column: {:?}", poly_col_len, chunks_per_column);
       for j in 0..poly_col_len {
         println!("j: {}, chunks_per_col: {}, j*c: {}", j, chunks_per_column, j*chunks_per_column);
@@ -483,8 +446,10 @@ pub fn time_circuit_kzg<
         let chunks_left = std::cmp::min(c - (j) * chunks_per_column, chunks_per_column);
         println!("Chunks left {:?}", chunks_left);
         let u = HH.lagrange_to_coeff(HH.lagrange_from_vec(evals.clone()));
-        let u_com = params.commit_g1(&u);
-        let (uprimes, uprime_coms, cp2_prove, cp2_vfy, cp2_proof_size) = cplink2(thetas[..chunks_left].to_vec().clone(), HH.clone(), u, z_v.clone(), z_v_com, u_com, params.clone());
+        // The weight commitment (statement, hiding): computed before the proof, not counted.
+        let u_blind = E::Scalar::random(rand::thread_rng());
+        let u_com = params.commit(&u, Blind(u_blind));
+        let (uprimes, uprime_coms, uprime_blinds, cp2_prove, cp2_vfy, cp2_proof_size) = cplink2(thetas[..chunks_left].to_vec().clone(), HH.clone(), u, z_v.clone(), z_v_com, u_com, u_blind, params.clone());
         proof_size += cp2_proof_size;
         proving_time += cp2_prove;
         for i in 0..num_runs {
@@ -492,17 +457,20 @@ pub fn time_circuit_kzg<
         }
         for i in 0..uprimes.len() {
           //let (q, mut uhat) = poly_divmod(poly, &z);   
-          let witness_poly_coeff = HH.lagrange_to_coeff(advice_lagrange[i + j*chunks_per_column].clone());//polys[i].clone();
-  
-         //let chat = E::G1::identity();///advice_com[i];
-          let polycom = params.commit_g1(&witness_poly_coeff);
-          let (chat, d_small, cprime, wcom, bigc, d, x, zz, cplink_time) = cplink1_lite(&uprimes[i], &uprime_coms[i], &polycom, &z_v_div, &witness_poly_coeff, &params, &HH);
+          let column = i + j*chunks_per_column;
+          let witness_poly_coeff = HH.lagrange_to_coeff(advice_lagrange[column].clone());//polys[i].clone();
+
+          // The advice commitment the proof links to (statement): the one in the halo2 transcript.
+          let bigc = params.commit(&witness_poly_coeff, Blind(advice_blind[column]));
+          assert_eq!(bigc, advice_com[column], "advice commitment {} does not match the transcript", column);
+          let chat = uprime_coms[i];
+          let (cp1_proof, cplink_time) = cplink1_lite(&uprimes[i], &chat, uprime_blinds[i], &bigc, advice_blind[column], &z_v_div, &z_v_g1, &witness_poly_coeff, &params);
           proving_time += cplink_time;
-          // Proof elements per column (compressed): c', d_small, d. chat (weight commitment) and bigc (advice
-          // commitment) are statement elements; the zeroed ZK elements (wcom, zz) are not sent.
-          proof_size += 3 * cprime.to_affine().to_bytes().as_ref().len();
+          // Proof elements per column (compressed): c', d_small, d and the opening element pi. chat (u'_i's
+          // commitment, from CP_link2) and bigc (advice commitment) are statement elements here.
+          proof_size += CpLink1Proof::<E>::NUM_POINTS * point_len;
           for i in 0..num_runs {
-            verifying_time[i] += verify1_lite(cprime, chat, d_small, &params, z_v_com, bigc, d);
+            verifying_time[i] += verify1_lite(&cp1_proof, chat, bigc, &params, z_v_com);
           }
         }
       }
@@ -547,75 +515,14 @@ pub fn time_circuit_kzg<
     }
   }
 
-  // Artemis: commit to the weights (the CP-SNARK's input, timed but not counted, like for Apollo/Lunar) and,
-  // when p does not fit the circuit SRS, prove the standalone opening (1) with the weight SRS. beta is the
-  // proof's phase-2 challenge (published by the synthesize pass).
-  let mut proof_kzg = vec![];
-  let mut poly_com = E::G1Affine::identity();
-  if commit_poly {
-    let beta = public_valss[0];
-    let rho = poly.evaluate(beta);
-    let rho_advice = advice_lagrange[col_idx][0];
-    println!("(Rho, Beta): {:?}, col_idx: {:?}", (rho, beta), col_idx);
-    assert!(rho == rho_advice, "rho: {:?}, rho_advice: {:?}", rho, rho_advice);
-
-    let commit_timer = Instant::now();
-    poly_com = poly_params.commit(&poly, blind).to_affine();
-    println!("Weight commitment time (not counted): {:?}", commit_timer.elapsed());
-
-    if fold_weights {
-      println!("Weight opening folded into the circuit multi-open (k_weights <= k)");
-    } else {
-      let kzg_proof_timer = Instant::now();
-      let mut transcript_kzg_proof = Blake2bWrite::<_, E::G1Affine, Challenge255<_>>::init(vec![]);
-      ProverGWC::new(poly_params)
-        .create_proof(&mut rand::thread_rng(), &mut transcript_kzg_proof, [ProverQuery { point: beta, poly: &poly, blind }])
-        .unwrap();
-      proof_kzg = transcript_kzg_proof.finalize();
-      let kzg_proof_time = kzg_proof_timer.elapsed();
-      println!("KZG proof time (weights at beta, standalone): {:?}", kzg_proof_time);
-      proving_time += kzg_proof_time;
-      proof_size += proof_kzg.len();
-    }
-    println!("Proving time: {:?}", proving_time);
-  }
-  let extra_queries_v: Vec<ExtraVerifierQuery<'_, E::G1Affine>> = if commit_poly {
-    let mut queries = vec![ExtraVerifierQuery::Advice { column: col_idx, point: acc_point }];
-    if fold_weights {
-      queries.push(ExtraVerifierQuery::External { commitment: &poly_com, point: ExtraPoint::Challenge(beta_challenge) });
-    }
-    queries
-  } else {
-    vec![]
-  };
-
   for i in 0..num_runs {
     let vfy_timer = Instant::now();
-    let mut extra_evals = vec![];
-    verify_kzg(
-      &params,
-      &pk.get_vk(),
-      strategy.clone(),
-      &public_vals_slice,
-      transcript_read.clone(),
-      &extra_queries_v,
-      &mut extra_evals,
-    );
     if commit_poly {
-      // CP-link check: the opened accumulator cell equals the committed weight polynomial at beta.
-      let rho_circuit = extra_evals[0];
-      if fold_weights {
-        assert_eq!(rho_circuit, extra_evals[1], "accumulator cell does not match the weight polynomial at beta");
-      } else {
-        assert!(
-          verify_kzg_opening::<E>(poly_params, &proof_kzg, &poly_com, public_valss[0], rho_circuit),
-          "weight-polynomial opening did not verify"
-        );
-      }
+      artemis_link::verify::<KzgLink<E>>(&params, weight_params, pk.get_vk(), &public_vals_slice, shape, &weight_coms, &proof).expect("Artemis proof did not verify");
+    } else {
+      KzgLink::<E>::verify_circuit_proof(&params, pk.get_vk(), &public_vals_slice, &mut transcript_read.clone(), &[]).expect("proof did not verify");
     }
-    let verify_duration = vfy_timer.elapsed();
-    //println!("Verifying time: {:?}", verify_duration - proof_duration);
-    verifying_time[i] += verify_duration;
+    verifying_time[i] += vfy_timer.elapsed();
   }
 
   println!("Verifying time: {:?}", verifying_time);
@@ -671,12 +578,11 @@ pub fn verify_circuit_kzg<
     .map(|chunk| E::Scalar::from_uniform_bytes(chunk.try_into().expect("conversion failed")))
     .collect();
 
-  let strategy = SingleStrategy::new(&params);
-  let transcript = Blake2bRead::<_, _, Challenge255<_>>::init(&proof[..]);
+  let mut transcript = Blake2bRead::<_, _, Challenge255<_>>::init(&proof[..]);
 
   let start = Instant::now();
   let verify_start = start.elapsed();
-  verify_kzg(&params, &vk, strategy, &[public_vals.as_slice()], transcript, &[], &mut vec![]);
+  KzgLink::<E>::verify_circuit_proof(&params, &vk, &[public_vals.as_slice()], &mut transcript, &[]).expect("proof did not verify");
   let verify_duration = start.elapsed();
   println!("Verifying time: {:?}", verify_duration - verify_start);
   println!("Proof verified!")

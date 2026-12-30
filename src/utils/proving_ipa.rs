@@ -9,10 +9,8 @@ use std::{
 use csv::Writer;
 use group::{cofactor::CofactorCurveAffine, Group};
 use halo2_proofs::{
-  arithmetic::eval_polynomial, circuit, dev::MockProver, halo2curves::pasta::{EqAffine, Fp}, plonk::{create_proof, keygen_pk, keygen_vk, verify_proof, ExtraPoint, ExtraProverQuery, ExtraVerifierQuery}, poly::{
-    commitment::{Blind, Params, ParamsProver, Prover, Verifier, MSM}, ipa::{
-      self, commitment::{IPACommitmentScheme, ParamsIPA}, msm::MSMIPA, multiopen::{ProverIPA, VerifierIPA}, strategy::SingleStrategy
-    }, Coeff, Polynomial, ProverQuery, Rotation, VerificationStrategy, VerifierQuery
+  circuit, dev::MockProver, halo2curves::pasta::{EqAffine, Fp}, plonk::{keygen_pk, keygen_vk}, poly::{
+    commitment::{Blind, Params, ParamsProver}, ipa::commitment::ParamsIPA, Coeff, Polynomial
   }, transcript::{
     Blake2bRead, Blake2bWrite, Challenge255, Transcript, TranscriptRead, TranscriptReadBuffer, TranscriptWrite, TranscriptWriterBuffer
   }
@@ -23,8 +21,8 @@ use group::Curve;
 use rand::thread_rng;
 use rand_core::OsRng;
 use crate::{
-  model::ModelCircuit,
-  utils::proving_kzg::advice_transcript_index,
+  model::{ModelCircuit, GADGET_CONFIG},
+  utils::artemis_link::{self, IpaLink, LinkPC, LinkShape, LinkWitness, ProverOutput},
   utils::{
     barycentric::{bary_ipa, bary_verify_ipa},
     helpers::{get_public_values, zkfft_commit_ipa, zkfft_verify_ipa, zkfft_commit_ipa_fft},
@@ -50,16 +48,6 @@ pub fn get_ipa_params(params_dir: &str, degree: u32) -> ParamsIPA<EqAffine> {
   let params: ParamsIPA<EqAffine> =
     Params::read::<_>(&mut BufReader::new(params_fs)).expect("Failed to read params");
   params
-}
-
-/// Verifies a single-query IPA opening proof: `com` opens to `eval` at `point`.
-/// Unlike a bare `Verifier::verify_proof`, this runs the final MSM check (`SingleStrategy`).
-pub fn verify_ipa_opening(params: &ParamsIPA<EqAffine>, proof: &[u8], com: &EqAffine, point: Fp, eval: Fp) -> bool {
-  let verifier = VerifierIPA::new(params);
-  let mut transcript = Blake2bRead::<_, _, Challenge255<_>>::init(proof);
-  let queries = std::iter::once(VerifierQuery::new_commitment(com, point, eval));
-  let strategy = SingleStrategy::new(params);
-  strategy.process(|msm| verifier.verify_proof(&mut transcript, queries, msm).map_err(|_| halo2_proofs::plonk::Error::Opening)).is_ok()
 }
 
 pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly_col_len: usize,  num_runs: usize, directory: String, pedersen: bool, zkfft: bool, barycentric: bool) {
@@ -96,6 +84,19 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
 
     circuit.beta_pows = beta_pows.clone();
   }
+
+  // Artemis: the weight polynomials w_1, ..., w_l behind the external commitments, and the mask mu, which the
+  // circuit holds in a first-phase cell (`Poly5Chip`). Test aid: POLY_TAMPER=mu commits to another mask than the
+  // circuit's, which the verifier must reject.
+  let weight_polys: Vec<Polynomial<Fp, Coeff>> = if commit_poly {
+    let num_commitments = GADGET_CONFIG.lock().unwrap().poly_commitments;
+    circuit.committed_weights(num_commitments).into_iter().map(Polynomial::from_coefficients_vec).collect()
+  } else {
+    vec![]
+  };
+  let mask = Fp::random(rand::thread_rng());
+  let mask_poly = Polynomial::from_coefficients_vec(vec![mask]);
+  circuit.mask = if std::env::var("POLY_TAMPER").map(|v| v == "mu").unwrap_or(false) { mask + Fp::ONE } else { mask };
 
   // let empty_circuit = circuit.clone();
   // let mut proof_circuit = circuit.clone();
@@ -161,88 +162,73 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
 
   let poly: Polynomial<Fp, Coeff> = Polynomial::from_coefficients_vec(poly_coeff.clone());
 
-  // Params for the weight polynomial: the smallest power of two >= its length (the number of weights). The
-  // circuit params are reused by reference when they are large enough. The IPA opening (prover and verifier)
-  // costs O(params.n) regardless of the polynomial's degree, so the previous rule, 2^(k + ceil(log2 ell)),
-  // oversized it by 16x on mnist and 2x on mobilenet. zkfft keeps the previous sizing.
+  // Params for the weight polynomial: the smallest power of two >= its length (the number of weights), also
+  // when that is smaller than the circuit params (reused by reference when equal). The standalone IPA opening
+  // (prover and verifier) costs O(params.n) regardless of the polynomial's degree, so the circuit params
+  // would oversize it (4x on mnist) and the previous rule, 2^(k + ceil(log2 ell)), by 16x. zkfft keeps the
+  // previous sizing.
   let poly_params_big;
   let poly_params: &ParamsIPA<EqAffine> = {
     let k_weights = if zkfft {
       if poly_col_len > 1 { degree + (poly_col_len - 1).ilog2() + 1 } else { degree }
     } else {
-      (poly.len().max(2) as u64).next_power_of_two().trailing_zeros()
+      (weight_polys.iter().map(|p| p.len()).max().unwrap_or(poly.len()).max(2) as u64).next_power_of_two().trailing_zeros()
     };
-    if k_weights > degree {
+    if k_weights == degree {
+      &params
+    } else {
       poly_params_big = get_ipa_params(format!("{}/params_ipa", directory).as_str(), k_weights);
       &poly_params_big
-    } else {
-      &params
     }
   };
-
-  let rho = eval_polynomial(&poly, beta);
 
   let mut public_vals = vec![vec![]];
   //let mut betas = vec![vec![]; poly_col_len];
 
   public_vals[0] = get_public_values();
   drop(mock_prover);
-  if commit_poly { 
-    public_vals[0][0] = rho;
-  }
 
   let public_vals_slice = public_vals.iter().map(|x| x.as_slice()).collect::<Vec<_>>();
 
-  // Artemis (`poly`/`pedersen`): the two openings that link the committed weight polynomial p to the circuit
-  // are folded into halo2's batched IPA multi-open argument as extra queries:
-  //  (1) p opens to rho at the Fiat-Shamir challenge beta. Folded only when p fits the circuit params; for
-  //      larger models it stays a standalone IPA opening with the weight params (below).
+  // Artemis (`poly`/`pedersen`): the external commitment to the weights is the CP-SNARK's input. It is
+  // computed before the proof because the proof's transcript absorbs it before any challenge is drawn
+  // (utils/artemis_link.rs); timed but not counted, like for Apollo/Lunar.
+  // The two openings that link the weight polynomial p to the circuit are:
+  //  (1) p opens to rho at the Fiat-Shamir challenge beta: a standalone IPA opening with the weight params,
+  //      on the same transcript.
   //  (2) the Poly5/Poly2 accumulator column opens to rho at omega^0 (Horner runs bottom-up, acc_0 = p(beta)).
-  // The verifier reads both evaluations from the transcript and checks that they agree. Each standalone IPA
-  // opening costs O(params.n) (about 4 MSMs plus the generator folding), prover and verifier; folded, an
-  // opening is one Kate division. The column's blinding factor flows through the multi-open automatically.
-  let col_idx = if pedersen { poly_col_len * 2 } else { poly_col_len };
-  let acc_point = ExtraPoint::Fixed(Fp::ONE); // omega^0
-  let beta_challenge = 0usize; // beta is the circuit's only phase challenge
-  let weight_blind = Blind::default();
-  let fold_weights = commit_poly && std::ptr::eq(poly_params, &params);
-  let poly_padded: Polynomial<Fp, Coeff> = if fold_weights {
-    let mut values = poly.values.clone();
-    values.resize(params.n() as usize, Fp::ZERO);
-    Polynomial::from_coefficients_vec(values)
-  } else {
-    Polynomial::from_coefficients_vec(vec![])
-  };
-  let extra_queries: Vec<ExtraProverQuery<'_, Fp>> = if commit_poly {
-    assert_eq!(pk.get_vk().cs().num_challenges(), 1, "expected beta to be the only challenge");
-    let mut queries = vec![ExtraProverQuery::Advice { column: col_idx, point: acc_point }];
-    if fold_weights {
-      queries.push(ExtraProverQuery::External { poly: &poly_padded, blind: weight_blind, point: ExtraPoint::Challenge(beta_challenge) });
-    }
-    queries
+  // The standalone IPA opening costs O(params.n) (about 4 MSMs plus the generator folding), prover and
+  // verifier; the folded accumulator opening is one Kate division.
+  let num_commitments = GADGET_CONFIG.lock().unwrap().poly_commitments.max(1);
+  let masked = !pedersen;
+  let shape = LinkShape { acc_column: if pedersen { poly_col_len * 2 } else { poly_col_len * num_commitments }, num_commitments, masked };
+  let weight_params = if std::ptr::eq(poly_params, &params) { None } else { Some(poly_params) };
+  // The blinds r_t of the hiding commitments.
+  let weight_blinds: Vec<Blind<Fp>> = weight_polys.iter().map(|_| Blind(Fp::random(rand::thread_rng()))).collect();
+  let weight_coms: Vec<_> = if commit_poly {
+    let commit_timer = Instant::now();
+    let coms = weight_polys.iter().zip(&weight_blinds).map(|(poly, blind)| IpaLink::commit(poly_params, poly, *blind)).collect();
+    println!("Weight commitment time (not counted): {:?}", commit_timer.elapsed());
+    println!("poly coeff len: {:?}, poly col len: {:?}", poly_coeff.len(), poly_col_len);
+    println!("Weight opening standalone, params 2^{} (circuit 2^{})", poly_params.k(), degree);
+    coms
   } else {
     vec![]
   };
+  println!("Weight commitments: {}, sizes: {:?}, masked: {}", weight_coms.len(), weight_polys.iter().map(|p| p.len()).collect::<Vec<_>>(), masked);
 
-  let proof_duration_start = start.elapsed();
-  let mut transcript = Blake2bWrite::<_, _, Challenge255<_>>::init(vec![]);
-  let mut advice_lagrange = vec![];
-  let mut advice_blind = vec![];
-  create_proof::<IPACommitmentScheme<EqAffine>, ProverIPA<EqAffine>, _, _, _, _>(
-    &params,
-    &pk,
-    &[circuit],
-    &[&public_vals_slice.as_slice()],
-    &mut rand::thread_rng(),
-    &mut transcript,
-    &mut advice_lagrange,
-    &mut advice_blind,
-    &extra_queries,
-  )
-  .unwrap();
-
-  let proof = transcript.finalize();
-  let proof_duration = start.elapsed();
+  let proof_timer = Instant::now();
+  let (proof, prover_out) = if commit_poly {
+    let witness = LinkWitness { polys: &weight_polys, blinds: &weight_blinds, mask: masked.then_some(&mask_poly) };
+    artemis_link::prove::<IpaLink, _, _>(&params, weight_params, &pk, &circuit, &public_vals_slice, shape, &weight_coms, &witness, rand::thread_rng()).unwrap()
+  } else {
+    let mut transcript = Blake2bWrite::<_, _, Challenge255<_>>::init(vec![]);
+    let out = IpaLink::create_circuit_proof(&params, &pk, &circuit, &public_vals_slice, rand::thread_rng(), &mut transcript, &[]).unwrap();
+    (transcript.finalize(), out)
+  };
+  let mut proving_time = proof_timer.elapsed();
+  drop(circuit);
+  let ProverOutput { advice_lagrange, advice_blind, .. } = prover_out;
 
   println!("DEBUG: advice_blind length: {}", advice_blind.len());
   for i in 0..advice_blind.len().min(3) {
@@ -256,87 +242,20 @@ pub fn time_circuit_ipa(circuit: ModelCircuit<EqAffine>, commit_poly: bool, poly
     advice_com.push(proof_transcript.read_point().unwrap().to_curve());
   }
 
-  let public_valss: Vec<Fp> = get_public_values();
-  println!("Proving time: {:?}", proof_duration - proof_duration_start);
-  let mut proving_time = proof_duration - proof_duration_start;
+  println!("Proving time: {:?}", proving_time);
   println!("Proof size: {} bytes", proof.len());
   let mut proof_size = proof.len();
-  // Artemis: commit to the weights (the CP-SNARK's input, timed but not counted, like for Apollo/Lunar) and,
-  // when p does not fit the circuit params, prove the standalone opening (1) with the weight params. beta is
-  // the proof's phase-2 challenge (published by the synthesize pass).
-  let mut proof_ipa = vec![];
-  let mut poly_com = EqAffine::identity();
-  if commit_poly {
-    let beta = public_valss[0];
-    let rho = poly.evaluate(beta);
-    let rho_advice = advice_lagrange[col_idx][0];
-    println!("poly coeff len: {:?}, poly col len: {:?}", poly_coeff.len(), poly_col_len);
-    println!("(Rho, Beta): {:?}, col_idx: {:?}", (rho, beta), col_idx);
-    assert!(rho == rho_advice, "rho: {:?}, rho_advice: {:?}", rho, rho_advice);
-
-    let commit_timer = Instant::now();
-    poly_com = poly_params.commit(&poly, weight_blind).to_affine();
-    println!("Weight commitment time (not counted): {:?}", commit_timer.elapsed());
-
-    if fold_weights {
-      println!("Weight opening folded into the circuit multi-open (k_weights <= k)");
-    } else {
-      let ipa_proof_timer = Instant::now();
-      let mut transcript_ipa_proof = Blake2bWrite::<_, EqAffine, Challenge255<_>>::init(vec![]);
-      ProverIPA::new(poly_params)
-        .create_proof(&mut rand::thread_rng(), &mut transcript_ipa_proof, [ProverQuery { point: beta, poly: &poly, blind: weight_blind }])
-        .unwrap();
-      proof_ipa = transcript_ipa_proof.finalize();
-      let ipa_proof_time = ipa_proof_timer.elapsed();
-      println!("IPA proof time (weights at beta, standalone): {:?}", ipa_proof_time);
-      proving_time += ipa_proof_time;
-      proof_size += proof_ipa.len();
-    }
-    println!("Proving time: {:?}", proving_time);
-  }
-  let extra_queries_v: Vec<ExtraVerifierQuery<'_, EqAffine>> = if commit_poly {
-    let mut queries = vec![ExtraVerifierQuery::Advice { column: col_idx, point: acc_point }];
-    if fold_weights {
-      queries.push(ExtraVerifierQuery::External { commitment: &poly_com, point: ExtraPoint::Challenge(beta_challenge) });
-    }
-    queries
-  } else {
-    vec![]
-  };
 
   let mut verifying_time = vec![];
   for _ in 0..num_runs {
     let verification = Instant::now();
-    let mut transcript = Blake2bRead::<_, _, Challenge255<_>>::init(&proof[..]);
-    let strategy = SingleStrategy::new(&params);
-    let mut extra_evals = vec![];
-    assert!(
-      verify_proof(
-        &params,
-        pk.get_vk(),
-        strategy,
-        &[public_vals_slice.as_slice()],
-        &mut transcript,
-        &extra_queries_v,
-        &mut extra_evals,
-      )
-      .is_ok(),
-      "proof did not verify"
-    );
     if commit_poly {
-      // CP-link check: the opened accumulator cell equals the committed weight polynomial at beta.
-      let rho_circuit = extra_evals[0];
-      if fold_weights {
-        assert_eq!(rho_circuit, extra_evals[1], "accumulator cell does not match the weight polynomial at beta");
-      } else {
-        assert!(
-          verify_ipa_opening(poly_params, &proof_ipa, &poly_com, public_valss[0], rho_circuit),
-          "weight-polynomial opening did not verify"
-        );
-      }
+      artemis_link::verify::<IpaLink>(&params, weight_params, pk.get_vk(), &public_vals_slice, shape, &weight_coms, &proof).expect("Artemis proof did not verify");
+    } else {
+      let mut transcript = Blake2bRead::<_, _, Challenge255<_>>::init(&proof[..]);
+      IpaLink::verify_circuit_proof(&params, pk.get_vk(), &public_vals_slice, &mut transcript, &[]).expect("proof did not verify");
     }
-    let verify_duration = verification.elapsed();
-    verifying_time.push(verify_duration);
+    verifying_time.push(verification.elapsed());
   }
 
   // zkFFT commitment (if enabled)

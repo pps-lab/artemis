@@ -30,8 +30,9 @@ use super::ExtraPoint;
 pub enum ExtraVerifierQuery<'a, C: CurveAffine> {
     /// Advice column `column` of the first proof at `point`.
     Advice { column: usize, point: ExtraPoint<C::Scalar> },
-    /// An external commitment (same params as the proof) at `point`.
-    External { commitment: &'a C, point: ExtraPoint<C::Scalar> },
+    /// The combination `sum_i c^i * commitments[i]` of external commitments (same params as the
+    /// proof) at `point`; `c` is the phase challenge with index `combiner`.
+    External { commitments: &'a [C], combiner: usize, point: ExtraPoint<C::Scalar> },
 }
 
 impl<'a, C: CurveAffine> ExtraVerifierQuery<'a, C> {
@@ -44,7 +45,10 @@ impl<'a, C: CurveAffine> ExtraVerifierQuery<'a, C> {
 
 /// Returns a boolean indicating whether or not the proof is valid. The evaluations claimed for
 /// `extra_queries` are appended to `extra_evals` (they are bound by the multi-open argument but
-/// their meaning is up to the caller to check).
+/// their meaning is up to the caller to check). The multi-phase challenges are appended to
+/// `phase_challenges`, indexed as in the constraint system. Both out-parameters are only meaningful
+/// if the proof verifies. `transcript` must be in the state the prover's was in when it called
+/// `create_proof` (statement data absorbed before the proof, see there).
 pub fn verify_proof<
     'params,
     Scheme: CommitmentScheme,
@@ -60,6 +64,7 @@ pub fn verify_proof<
     transcript: &mut T,
     extra_queries: &[ExtraVerifierQuery<'_, Scheme::Curve>],
     extra_evals: &mut Vec<Scheme::Scalar>,
+    phase_challenges: &mut Vec<Scheme::Scalar>,
 ) -> Result<Strategy::Output, Error>
 where
     Scheme::Scalar: WithSmallOrderMulGroup<3> + FromUniformBytes<64>,
@@ -148,6 +153,7 @@ where
 
         (advice_commitments, challenges)
     };
+    phase_challenges.extend_from_slice(&challenges);
     //println!("Third step: {:?}", timer.elapsed());
     let timer = Instant::now();
     // Sample theta challenge for keeping lookup columns linearly independent
@@ -379,6 +385,21 @@ where
 
     //println!("Sixth step: {:?}", timer.elapsed());
     let timer = Instant::now();
+    // The combined external commitments, as MSMs that the final check absorbs.
+    let extra_msms: Vec<_> = extra_queries
+        .iter()
+        .map(|query| {
+            let mut msm = params.empty_msm();
+            if let ExtraVerifierQuery::External { commitments, combiner, .. } = query {
+                let mut power = Scheme::Scalar::ONE;
+                for commitment in commitments.iter() {
+                    msm.append_term(power, (*commitment).into());
+                    power *= challenges[*combiner];
+                }
+            }
+            msm
+        })
+        .collect();
     let queries = instance_commitments
         .iter()
         .zip(instance_evals.iter())
@@ -446,15 +467,14 @@ where
             extra_queries
                 .iter()
                 .zip(extra_evals_read.iter())
-                .map(|(query, eval)| {
+                .zip(extra_msms.iter())
+                .map(|((query, eval), msm)| {
                     let point = query.point().resolve(&challenges);
                     match query {
                         ExtraVerifierQuery::Advice { column, .. } => {
                             VerifierQuery::new_commitment(&advice_commitments[0][*column], point, *eval)
                         }
-                        ExtraVerifierQuery::External { commitment, .. } => {
-                            VerifierQuery::new_commitment(*commitment, point, *eval)
-                        }
+                        ExtraVerifierQuery::External { .. } => VerifierQuery::new_msm(msm, point, *eval),
                     }
                 }),
         );

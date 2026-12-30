@@ -28,6 +28,57 @@ pub struct ParamsKZG<E: Engine> {
     pub(crate) g2: E::G2Affine,
     pub(crate) s_g2: E::G2Affine,
     pub(crate) g2_pows: Vec<E::G2Affine>,
+    /// Optional hiding generator pair (h = [γ]G1, [γ]G2), see [`HidingKZG`].
+    pub(crate) hiding: Option<HidingKZG<E>>,
+}
+
+/// Hiding generator pair of the hiding (Pedersen) variant of KZG: h = [γ]G1 and [γ]G2 for
+/// a setup secret γ, independent of τ (Kate et al.'s PolyCommit_Ped with a constant
+/// blinding polynomial).
+///
+/// Params with the pair set ([`ParamsKZG::set_hiding`]) make the KZG scheme hiding, like IPA:
+/// `commit` and `commit_lagrange` return `C = [p(τ)]G1 + blind·h` (as IPA adds `blind·W`), so
+/// every commitment with a random blind hides (halo2's advice, lookup, permutation and
+/// vanishing commitments, and those of the CP-SNARKs), and those with `Blind::default()`
+/// (fixed columns, the permutation of the verifying key) are the plain ones. Every opening
+/// is hiding too: the SHPLONK and GWC provers send one more G1 element π and the verifier's
+/// pairing check gets the term e(π, [γ]G2) (`DualMSM::check`). Without the pair the scheme
+/// is plain KZG, which ignores the blind. Whoever knows γ can open commitments to any value,
+/// so γ is part of the trusted setup like τ.
+#[derive(Debug, Clone)]
+pub struct HidingKZG<E: Engine> {
+    /// h = [γ]G1
+    pub h: E::G1Affine,
+    /// [γ]G2
+    pub gamma_g2: E::G2Affine,
+}
+
+impl<E: Engine> HidingKZG<E>
+where
+    E::G1Affine: SerdeCurveAffine,
+    E::G2Affine: SerdeCurveAffine,
+{
+    /// Draws the toxic secret γ from the given rng. MUST NOT be used in production.
+    pub fn setup<R: RngCore>(rng: R) -> Self {
+        let gamma = E::Scalar::random(rng);
+        Self {
+            h: (E::G1Affine::generator() * gamma).into(),
+            gamma_g2: (E::G2Affine::generator() * gamma).into(),
+        }
+    }
+
+    /// Writes the pair (compressed points).
+    pub fn write<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
+        self.h.write(writer, SerdeFormat::Processed)?;
+        self.gamma_g2.write(writer, SerdeFormat::Processed)
+    }
+
+    /// Reads a pair written by [`HidingKZG::write`].
+    pub fn read<R: io::Read>(reader: &mut R) -> io::Result<Self> {
+        let h = E::G1Affine::read(reader, SerdeFormat::Processed)?;
+        let gamma_g2 = E::G2Affine::read(reader, SerdeFormat::Processed)?;
+        Ok(Self { h, gamma_g2 })
+    }
 }
 
 /// Umbrella commitment scheme construction for all KZG variants
@@ -147,6 +198,25 @@ where
             g2,
             s_g2,
             g2_pows,
+            hiding: None,
+        }
+    }
+
+    /// Sets the hiding generator pair (see [`HidingKZG`]).
+    pub fn set_hiding(&mut self, hiding: HidingKZG<E>) {
+        self.hiding = Some(hiding);
+    }
+
+    /// The hiding generator pair, if set.
+    pub fn hiding(&self) -> Option<&HidingKZG<E>> {
+        self.hiding.as_ref()
+    }
+
+    /// `blind·h` added to a commitment, if the params are hiding (see [`HidingKZG`]).
+    fn add_blind(&self, commitment: E::G1, blind: Blind<E::Scalar>) -> E::G1 {
+        match &self.hiding {
+            Some(pair) => commitment + pair.h * blind.0,
+            None => commitment,
         }
     }
 
@@ -158,6 +228,7 @@ where
         assert!(bases.len() >= size);
         best_multiexp(&scalars, &bases[0..size])
     }
+    /// The plain part `[p(τ)]G1` of a commitment, without `blind·h` (see [`HidingKZG`]).
     pub fn commit_g1(&self, poly: &Polynomial<E::Scalar, Coeff>) -> E::G1 {
         let mut scalars = Vec::with_capacity(poly.len());
         scalars.extend(poly.iter());
@@ -187,7 +258,8 @@ where
             g,
             g2,
             s_g2,
-            g2_pows: vec![g2]
+            g2_pows: vec![g2],
+            hiding: None,
         }
     }
 
@@ -355,6 +427,7 @@ where
             g2,
             s_g2,
             g2_pows,
+            hiding: None,
         })
     }
 }
@@ -394,17 +467,18 @@ where
         MSMKZG::new()
     }
 
+    /// `[p(τ)]G1`, plus `blind·h` if the params are hiding (see [`HidingKZG`]).
     fn commit_lagrange(
         &self,
         poly: &Polynomial<E::Scalar, LagrangeCoeff>,
-        _: Blind<E::Scalar>,
+        blind: Blind<E::Scalar>,
     ) -> E::G1 {
         let mut scalars = Vec::with_capacity(poly.len());
         scalars.extend(poly.iter());
         let bases = &self.g_lagrange;
         let size = scalars.len();
         assert!(bases.len() >= size);
-        best_multiexp(&scalars, &bases[0..size])
+        self.add_blind(best_multiexp(&scalars, &bases[0..size]), blind)
     }
 
     /// Writes params to a buffer.
@@ -442,13 +516,14 @@ where
         Self::setup(k, OsRng)
     }
 
-    fn commit(&self, poly: &Polynomial<E::Scalar, Coeff>, _: Blind<E::Scalar>) -> E::G1 {
+    /// `[p(τ)]G1`, plus `blind·h` if the params are hiding (see [`HidingKZG`]).
+    fn commit(&self, poly: &Polynomial<E::Scalar, Coeff>, blind: Blind<E::Scalar>) -> E::G1 {
         let mut scalars = Vec::with_capacity(poly.len());
         scalars.extend(poly.iter());
         let bases = &self.g;
         let size = scalars.len();
         assert!(bases.len() >= size);
-        best_multiexp(&scalars, &bases[0..size])
+        self.add_blind(best_multiexp(&scalars, &bases[0..size]), blind)
     }
 
     fn get_g(&self) -> &[E::G1Affine] {
@@ -456,10 +531,12 @@ where
     }
 
     fn get_w(&self) -> E::G1Affine {
-        // KZG doesn't use a separate blinding generator like IPA
-        // Return the last generator as a placeholder
-        // Note: zkfft is only used with IPA, not KZG
-        self.g[self.g.len() - 1]
+        // The blinding generator h of hiding KZG (see `HidingKZG`). Plain KZG has none: return
+        // the last generator as a placeholder (zkfft is only used with IPA, not KZG).
+        match &self.hiding {
+            Some(pair) => pair.h,
+            None => self.g[self.g.len() - 1],
+        }
     }
 
     fn get_u(&self) -> E::G1Affine {
