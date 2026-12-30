@@ -77,6 +77,9 @@ pub struct GadgetConfig {
   /// Artemis (Horner): number of external weight commitments (l in the paper), each with its own group of
   /// `poly_ell` weight columns; 0 counts as 1.
   pub poly_commitments: usize,
+  /// SHA-256 weight commitment (`COMMIT_HASH=sha256`, on the Poseidon `_p` models): number of Table16
+  /// instances; 0 = Poseidon.
+  pub sha256_chips: usize,
   pub k: usize,
   pub eta: f64,
   pub min_val: i64,
